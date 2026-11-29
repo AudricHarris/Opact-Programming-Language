@@ -150,7 +150,6 @@ ExprPtr Parser::parseTopLevel()
 	std::optional<std::string> exportAbi;
 
 	Token peeked = this->peek();
-	std::cout << this->peek().getWord() << " : " << this->peek().toString() << "\n";
 	if (this->check(TokenKind::EXPORT))
 	{
 		isExport = true;

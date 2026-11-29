@@ -45,6 +45,9 @@ static std::string depToLinkFlags(const std::string& dep) {
 	if (dep == "raylib") return " -lraylib -lGL -lm -lpthread -ldl -lrt -lX11";
 	if (dep == "glfw")   return " -lglfw";
 	if (dep == "gl")     return " -lGL";
+	if (dep.size() >= 2 && dep.substr(dep.size() - 2) == ".o") {
+		return " \"" + dep + "\"";
+	}
 	return " -l" + dep;
 }
 
