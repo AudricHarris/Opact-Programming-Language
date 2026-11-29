@@ -390,6 +390,7 @@ std::shared_ptr<Type> TypeChecker::fromDesc(const TypeDesc& d) {
 		case DataType::Bool:  baseType = prim(BuiltinType::Bool);  break;
 		case DataType::Char:  baseType = prim(BuiltinType::Char);  break;
 		case DataType::Str:   baseType = prim(BuiltinType::Str);   break;
+		case DataType::Ptr:   baseType = prim(BuiltinType::Ptr); break;
 		case DataType::Void:  baseType = prim(BuiltinType::Void);  break;
 		case DataType::Custom: {
 			std::string name = d.customTypeName;
@@ -431,6 +432,7 @@ TypeDesc TypeChecker::toDesc(const std::shared_ptr<Type>& type) const {
 				case BuiltinType::Bool:  d.type = DataType::Bool;  break;
 				case BuiltinType::Char:  d.type = DataType::Char;  break;
 				case BuiltinType::Str:   d.type = DataType::Str;   break;
+				case BuiltinType::Ptr:   d.type = DataType::Ptr;   break;
 				case BuiltinType::Void:  d.type = DataType::Void;  break;
 			}
 			break;

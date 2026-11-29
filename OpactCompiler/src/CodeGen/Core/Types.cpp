@@ -29,6 +29,7 @@ llvm::Type* CodeGenerator::mapType(const TypeDesc& d) {
 		case DataType::Bool:  base = builder.getInt1Ty();    break;
 		case DataType::Char:  base = builder.getInt8Ty();    break;
 		case DataType::Str:   base = builder.getPtrTy();     break;
+		case DataType::Ptr:   base = builder.getPtrTy();     break;
 		case DataType::Void:  base = builder.getVoidTy();    break;
 		case DataType::Custom: {
 								   auto it = structs.find(d.customTypeName);

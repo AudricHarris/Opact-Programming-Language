@@ -7,6 +7,7 @@ enum class BuiltinType {
 	Bool,
 	Char,   // added: AST has Char literals
 	Str,    // added: AST has Str literals
+	Ptr,    // added: AST has Ptr
 	Void
 };
 
@@ -19,6 +20,7 @@ class PrimitiveType : public Type {
 				case BuiltinType::Int:   size_ = 4; break;
 				case BuiltinType::Float: size_ = 4; break;
 				case BuiltinType::Str:   size_ = 8; break;
+				case BuiltinType::Ptr:   size_ = 8; break;
 				case BuiltinType::Void:  size_ = 0; break;
 			}
 		}
@@ -38,6 +40,7 @@ class PrimitiveType : public Type {
 				case BuiltinType::Bool:  return "bool";
 				case BuiltinType::Char:  return "char";
 				case BuiltinType::Str:   return "str";
+				case BuiltinType::Ptr:   return "ptr";
 				case BuiltinType::Void:  return "void";
 			}
 			return "unknown";
