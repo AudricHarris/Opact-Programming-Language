@@ -131,6 +131,44 @@ namespace {
 	int resolveExplicitValue(const std::optional<int>& v, int fallback) {
 		return v.value_or(fallback);
 	}
+
+
+	bool isSupportedAbi(const std::optional<std::string>& abi) {
+		// If no ABI string is specified (e.g. `extern fn ...`), treat as default/C-compatible,
+		// or restrict strictly to "C" if you want explicit ABI names.
+		return !abi.has_value() || *abi == "C";
+	}
+
+	bool isCAbyType(const std::shared_ptr<Type>& t, bool isReturn = false) {
+		if (!t) return false;
+		switch (t->getKind()) {
+			case TypeKind::Primitive: {
+										  auto b = static_cast<const PrimitiveType*>(t.get())->getBuiltinType();
+										  // `str` is a high-level language string, not a raw C pointer; `void` is only valid as a return type
+										  if (b == BuiltinType::Str) return false;
+										  if (b == BuiltinType::Void && !isReturn) return false;
+										  return true;
+									  }
+			case TypeKind::Reference: {
+										  auto* ref = static_cast<const ReferenceType*>(t.get());
+										  return isCAbyType(ref->getInnerType(), false);
+									  }
+			case TypeKind::Array: {
+									  // Fixed-size 1D primitive/ref arrays map cleanly; dynamic '?' or nested arrays usually need explicit layout
+									  auto* arr = static_cast<const ArrayType*>(t.get());
+									  if (arr->getArrayLength() == static_cast<size_t>(-1)) return false;
+									  auto inner = arr->getElementType();
+									  return inner && inner->getKind() == TypeKind::Primitive &&
+										  static_cast<const PrimitiveType*>(inner.get())->getBuiltinType() != BuiltinType::Str;
+								  }
+			case TypeKind::Struct:
+			case TypeKind::Enum:
+								  return true;
+			case TypeKind::Function:
+								  return false;
+		}
+		return false;
+	}
 } // namespace
 
 TypeChecker::TypeChecker(CompilerPipeline* pipeline, const std::string& filePath)
@@ -552,6 +590,54 @@ void TypeChecker::initialize(const ExprPtr& m) {
 
 void TypeChecker::visit(FunctionDeclExpr& node) {
 	if (!declaredFunctions_.count(&node)) declareFunction(node);
+
+	if ((node.isExtern || node.isExport) && !isSupportedAbi(node.abi)) {
+		reportError(
+			node.line,
+			node.col,
+			"Unsupported ABI '" + *node.abi + "' on function '" + node.name + "'",
+			"Currently only \"C\" ABI is supported."
+		);
+	}
+
+	if (node.isExtern && node.body) {
+		reportError(
+			node.line,
+			node.col,
+			"Extern function '" + node.name + "' cannot have a body"
+		);
+	}
+
+	if (!node.isExtern && !node.body && node.name != "Printf" && node.name != "Println") {
+		reportError(
+			node.line,
+			node.col,
+			"Non-extern function '" + node.name + "' must have a body"
+		);
+	}
+
+	if ((node.isExtern || node.isExport) && node.abi.has_value() && *node.abi == "C") {
+		auto retTy = fromDesc(node.returnType);
+		if (!isCAbyType(retTy, /*isReturn=*/true)) {
+			reportError(
+				node.line,
+				node.col,
+				"Return type '" + retTy->toString() + "' of C-ABI function '" + node.name + "' is not C-compatible"
+			);
+		}
+
+		for (size_t i = 0; i < node.params.size(); ++i) {
+			auto paramTy = fromDesc(node.params[i].type);
+			if (!isCAbyType(paramTy, /*isReturn=*/false)) {
+				reportError(
+					node.line,
+					node.col,
+					"Parameter '" + node.params[i].name + "' of type '" + paramTy->toString() +
+					"' in C-ABI function '" + node.name + "' is not C-compatible"
+				);
+			}
+		}
+	}
 
 	scopeManager.enterScope();
 	for (const auto& p : node.params) {
@@ -1489,7 +1575,7 @@ void TypeChecker::visit(ImportExpr& node) {
 	if (auto* block = dynamic_cast<Block*>(importedModule->astRoot.get())) {
 		for (const auto& expr : block->expressions) {
 			if (auto* fn = dynamic_cast<FunctionDeclExpr*>(expr.get())) {
-				if (fn->isPublic) {
+				if (fn->isPublic || fn->isExport) {
 					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), fn->name) != node.importedSymbols.end())) continue;
 
 					auto fnType = buildFunctionType(*fn);
