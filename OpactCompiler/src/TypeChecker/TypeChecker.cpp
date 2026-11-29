@@ -144,8 +144,6 @@ namespace {
 		switch (t->getKind()) {
 			case TypeKind::Primitive: {
 										  auto b = static_cast<const PrimitiveType*>(t.get())->getBuiltinType();
-										  // `str` is a high-level language string, not a raw C pointer; `void` is only valid as a return type
-										  if (b == BuiltinType::Str) return false;
 										  if (b == BuiltinType::Void && !isReturn) return false;
 										  return true;
 									  }
@@ -393,17 +391,17 @@ std::shared_ptr<Type> TypeChecker::fromDesc(const TypeDesc& d) {
 		case DataType::Ptr:   baseType = prim(BuiltinType::Ptr); break;
 		case DataType::Void:  baseType = prim(BuiltinType::Void);  break;
 		case DataType::Custom: {
-			std::string name = d.customTypeName;
-			if (name.empty() && d.customName) name = tokenText(*d.customName);
-			auto sym = scopeManager.lookup(name);
+								   std::string name = d.customTypeName;
+								   if (name.empty() && d.customName) name = tokenText(*d.customName);
+								   auto sym = scopeManager.lookup(name);
 
-			if (!sym || (sym->getKind() != SymbolKind::Struct && sym->getKind() != SymbolKind::Enum)) {
-				reportError("Unknown type: " + name);
-				return prim(BuiltinType::Void);
-			}
-			baseType = sym->getType();
-			break;
-		}
+								   if (!sym || (sym->getKind() != SymbolKind::Struct && sym->getKind() != SymbolKind::Enum)) {
+									   reportError("Unknown type: " + name);
+									   return prim(BuiltinType::Void);
+								   }
+								   baseType = sym->getType();
+								   break;
+							   }
 	}
 
 	if (!d.dim.empty()) {
@@ -445,36 +443,36 @@ TypeDesc TypeChecker::toDesc(const std::shared_ptr<Type>& type) const {
 			d.customTypeName = static_cast<const EnumType*>(type.get())->getName();
 			break;
 		case TypeKind::Array: {
-			auto* arrType = static_cast<const ArrayType*>(type.get());
-			d.dim.push_back(arrType->getArrayLength() == static_cast<size_t>(-1) ? -1 : static_cast<int>(arrType->getArrayLength()));
-			// Unroll multi-dimensional arrays if nested
-			auto inner = arrType->getElementType();
-			while (inner->getKind() == TypeKind::Array) {
-				auto* innerArr = static_cast<const ArrayType*>(inner.get());
-				d.dim.push_back(innerArr->getArrayLength() == static_cast<size_t>(-1) ? -1 : static_cast<int>(innerArr->getArrayLength()));
-				inner = innerArr->getElementType();
-			}
-			TypeDesc innerDesc = toDesc(inner);
-			d.type = innerDesc.type;
-			d.customName = innerDesc.customName;
-			d.customTypeName = innerDesc.customTypeName;
-			break;
-		}
+								  auto* arrType = static_cast<const ArrayType*>(type.get());
+								  d.dim.push_back(arrType->getArrayLength() == static_cast<size_t>(-1) ? -1 : static_cast<int>(arrType->getArrayLength()));
+								  // Unroll multi-dimensional arrays if nested
+								  auto inner = arrType->getElementType();
+								  while (inner->getKind() == TypeKind::Array) {
+									  auto* innerArr = static_cast<const ArrayType*>(inner.get());
+									  d.dim.push_back(innerArr->getArrayLength() == static_cast<size_t>(-1) ? -1 : static_cast<int>(innerArr->getArrayLength()));
+									  inner = innerArr->getElementType();
+								  }
+								  TypeDesc innerDesc = toDesc(inner);
+								  d.type = innerDesc.type;
+								  d.customName = innerDesc.customName;
+								  d.customTypeName = innerDesc.customTypeName;
+								  break;
+							  }
 		case TypeKind::Function:
-			d.type = DataType::Void;
-			break;
+							  d.type = DataType::Void;
+							  break;
 		case TypeKind::Reference: {
-			auto* refType = static_cast<const ReferenceType*>(type.get());
-			d.isReference = true;
-			d.isMutable = refType->isMutable();
+									  auto* refType = static_cast<const ReferenceType*>(type.get());
+									  d.isReference = true;
+									  d.isMutable = refType->isMutable();
 
-			TypeDesc innerDesc = toDesc(refType->getInnerType());
-			d.type = innerDesc.type;
-			d.customName = innerDesc.customName;
-			d.customTypeName = innerDesc.customTypeName;
-			d.dim = innerDesc.dim;
-			break;
-		}
+									  TypeDesc innerDesc = toDesc(refType->getInnerType());
+									  d.type = innerDesc.type;
+									  d.customName = innerDesc.customName;
+									  d.customTypeName = innerDesc.customTypeName;
+									  d.dim = innerDesc.dim;
+									  break;
+								  }
 	}
 	return d;
 }
@@ -596,48 +594,48 @@ void TypeChecker::visit(FunctionDeclExpr& node) {
 
 	if ((node.isExtern || node.isExport) && !isSupportedAbi(node.abi)) {
 		reportError(
-			node.line,
-			node.col,
-			"Unsupported ABI '" + *node.abi + "' on function '" + node.name + "'",
-			"Currently only \"C\" ABI is supported."
-		);
+				node.line,
+				node.col,
+				"Unsupported ABI '" + *node.abi + "' on function '" + node.name + "'",
+				"Currently only \"C\" ABI is supported."
+				);
 	}
 
 	if (node.isExtern && node.body) {
 		reportError(
-			node.line,
-			node.col,
-			"Extern function '" + node.name + "' cannot have a body"
-		);
+				node.line,
+				node.col,
+				"Extern function '" + node.name + "' cannot have a body"
+				);
 	}
 
 	if (!node.isExtern && !node.body && node.name != "Printf" && node.name != "Println") {
 		reportError(
-			node.line,
-			node.col,
-			"Non-extern function '" + node.name + "' must have a body"
-		);
+				node.line,
+				node.col,
+				"Non-extern function '" + node.name + "' must have a body"
+				);
 	}
 
 	if ((node.isExtern || node.isExport) && node.abi.has_value() && *node.abi == "C") {
 		auto retTy = fromDesc(node.returnType);
 		if (!isCAbyType(retTy, /*isReturn=*/true)) {
 			reportError(
-				node.line,
-				node.col,
-				"Return type '" + retTy->toString() + "' of C-ABI function '" + node.name + "' is not C-compatible"
-			);
+					node.line,
+					node.col,
+					"Return type '" + retTy->toString() + "' of C-ABI function '" + node.name + "' is not C-compatible"
+					);
 		}
 
 		for (size_t i = 0; i < node.params.size(); ++i) {
 			auto paramTy = fromDesc(node.params[i].type);
 			if (!isCAbyType(paramTy, /*isReturn=*/false)) {
 				reportError(
-					node.line,
-					node.col,
-					"Parameter '" + node.params[i].name + "' of type '" + paramTy->toString() +
-					"' in C-ABI function '" + node.name + "' is not C-compatible"
-				);
+						node.line,
+						node.col,
+						"Parameter '" + node.params[i].name + "' of type '" + paramTy->toString() +
+						"' in C-ABI function '" + node.name + "' is not C-compatible"
+						);
 			}
 		}
 	}
@@ -826,7 +824,7 @@ void TypeChecker::visit(EnumCreateExpr& node) {
 	const auto* variant = enumTy->getVariant(node.variantName);
 	if (!variant) {
 		reportError(node.line, node.col,
-			"Enum '" + enumTy->getName() + "' has no variant named '" + node.variantName + "'");
+				"Enum '" + enumTy->getName() + "' has no variant named '" + node.variantName + "'");
 		currentType = prim(BuiltinType::Void);
 		return;
 	}
@@ -834,9 +832,9 @@ void TypeChecker::visit(EnumCreateExpr& node) {
 	const auto& expectedFields = variant->payloadFields;
 	if (expectedFields.size() != node.args.size()) {
 		reportError(node.line, node.col,
-			"Variant '" + enumTy->getName() + "::" + variant->name + "' expects " +
-			std::to_string(expectedFields.size()) + " argument(s), got " +
-			std::to_string(node.args.size()));
+				"Variant '" + enumTy->getName() + "::" + variant->name + "' expects " +
+				std::to_string(expectedFields.size()) + " argument(s), got " +
+				std::to_string(node.args.size()));
 	}
 
 	size_t checkCount = std::min(expectedFields.size(), node.args.size());
@@ -845,8 +843,8 @@ void TypeChecker::visit(EnumCreateExpr& node) {
 		auto argTy = valueTypeOf(*node.args[i]);
 		if (!isTypeCompatible(expectedFields[i].type, argTy.get())) {
 			reportError(node.line, node.col,
-				"Argument " + std::to_string(i + 1) + " of variant '" + variant->name +
-				"': expected " + expectedFields[i].type->toString() + " but got " + argTy->toString());
+					"Argument " + std::to_string(i + 1) + " of variant '" + variant->name +
+					"': expected " + expectedFields[i].type->toString() + " but got " + argTy->toString());
 		}
 	}
 
@@ -862,7 +860,7 @@ void TypeChecker::visit(EnumGetExpr& node) {
 	auto baseType = stripRef(typeOf(*node.target));
 	if (baseType->getKind() != TypeKind::Enum) {
 		reportError(node.line, node.col,
-			"Enum payload access applied to non-enum type: " + baseType->toString());
+				"Enum payload access applied to non-enum type: " + baseType->toString());
 		currentType = prim(BuiltinType::Void);
 		return;
 	}
@@ -882,7 +880,7 @@ void TypeChecker::visit(EnumGetExpr& node) {
 		const auto* variant = enumTy->getVariant(*node.expectedVariant);
 		if (!variant) {
 			reportError(node.line, node.col,
-				"Enum '" + enumTy->getName() + "' has no variant named '" + *node.expectedVariant + "'");
+					"Enum '" + enumTy->getName() + "' has no variant named '" + *node.expectedVariant + "'");
 			currentType = prim(BuiltinType::Void);
 			return;
 		}
@@ -895,15 +893,15 @@ void TypeChecker::visit(EnumGetExpr& node) {
 				}
 			}
 			reportError(node.line, node.col,
-				"Variant '" + variant->name + "' has no field named '" + node.fieldName + "'");
+					"Variant '" + variant->name + "' has no field named '" + node.fieldName + "'");
 			currentType = prim(BuiltinType::Void);
 			return;
 		}
 
 		if (node.fieldIndex >= variant->payloadFields.size()) {
 			reportError(node.line, node.col,
-				"Variant '" + variant->name + "' has no payload field at index " +
-				std::to_string(node.fieldIndex));
+					"Variant '" + variant->name + "' has no payload field at index " +
+					std::to_string(node.fieldIndex));
 			currentType = prim(BuiltinType::Void);
 			return;
 		}
@@ -922,7 +920,7 @@ void TypeChecker::visit(EnumGetExpr& node) {
 			}
 		}
 		reportError(node.line, node.col,
-			"Enum '" + enumTy->getName() + "' has no payload field named '" + node.fieldName + "'");
+				"Enum '" + enumTy->getName() + "' has no payload field named '" + node.fieldName + "'");
 		currentType = prim(BuiltinType::Void);
 		return;
 	}
@@ -935,8 +933,8 @@ void TypeChecker::visit(EnumGetExpr& node) {
 	}
 
 	reportError(node.line, node.col,
-		"Enum '" + enumTy->getName() + "' has no payload field at index " +
-		std::to_string(node.fieldIndex));
+			"Enum '" + enumTy->getName() + "' has no payload field at index " +
+			std::to_string(node.fieldIndex));
 	currentType = prim(BuiltinType::Void);
 }
 
@@ -949,7 +947,7 @@ void TypeChecker::visit(MatchExpr& node) {
 	auto scrType = valueTypeOf(*node.scrutinee);
 	if (scrType->getKind() != TypeKind::Enum) {
 		reportError(node.line, node.col,
-			"'match' requires an enum value, got " + scrType->toString());
+				"'match' requires an enum value, got " + scrType->toString());
 		currentType = prim(BuiltinType::Void);
 		return;
 	}
@@ -968,7 +966,7 @@ void TypeChecker::visit(MatchExpr& node) {
 				auto guardTy = valueTypeOf(**arm.guard);
 				if (!isPrim(guardTy, BuiltinType::Bool)) {
 					reportError(node.line, node.col,
-						"Match guard must be bool, got " + guardTy->toString());
+							"Match guard must be bool, got " + guardTy->toString());
 				}
 			}
 
@@ -983,15 +981,15 @@ void TypeChecker::visit(MatchExpr& node) {
 
 		if (arm.pattern.enumName && *arm.pattern.enumName != enumTy->getName()) {
 			reportError(node.line, node.col,
-				"Pattern enum '" + *arm.pattern.enumName +
-				"' does not match scrutinee type '" + enumTy->getName() + "'");
+					"Pattern enum '" + *arm.pattern.enumName +
+					"' does not match scrutinee type '" + enumTy->getName() + "'");
 		}
 
 		const auto* variant = enumTy->getVariant(arm.pattern.variantName);
 		if (!variant) {
 			reportError(node.line, node.col,
-				"Enum '" + enumTy->getName() + "' has no variant named '" +
-				arm.pattern.variantName + "'");
+					"Enum '" + enumTy->getName() + "' has no variant named '" +
+					arm.pattern.variantName + "'");
 			continue;
 		}
 
@@ -1000,10 +998,10 @@ void TypeChecker::visit(MatchExpr& node) {
 		if (!arm.pattern.bindingNames.empty()) {
 			if (arm.pattern.bindingNames.size() != variant->payloadFields.size()) {
 				reportError(node.line, node.col,
-					"Variant '" + variant->name + "' has " +
-					std::to_string(variant->payloadFields.size()) +
-					" payload field(s), got " +
-					std::to_string(arm.pattern.bindingNames.size()) + " binding(s)");
+						"Variant '" + variant->name + "' has " +
+						std::to_string(variant->payloadFields.size()) +
+						" payload field(s), got " +
+						std::to_string(arm.pattern.bindingNames.size()) + " binding(s)");
 			}
 
 			size_t bindCount = std::min(arm.pattern.bindingNames.size(), variant->payloadFields.size());
@@ -1012,11 +1010,11 @@ void TypeChecker::visit(MatchExpr& node) {
 				if (bindName == "_") continue;
 
 				auto bindSym = std::make_shared<VarSymbol>(
-					bindName, variant->payloadFields[i].type, /*isInitialized=*/true);
+						bindName, variant->payloadFields[i].type, /*isInitialized=*/true);
 				localInfo_[bindSym.get()] = {};
 				if (!scopeManager.declare(bindName, bindSym)) {
 					reportError(node.line, node.col,
-						"Duplicate pattern binding '" + bindName + "'");
+							"Duplicate pattern binding '" + bindName + "'");
 				}
 			}
 		}
@@ -1025,7 +1023,7 @@ void TypeChecker::visit(MatchExpr& node) {
 			auto guardTy = valueTypeOf(**arm.guard);
 			if (!isPrim(guardTy, BuiltinType::Bool)) {
 				reportError(node.line, node.col,
-					"Match guard must be bool, got " + guardTy->toString());
+						"Match guard must be bool, got " + guardTy->toString());
 			}
 		}
 
@@ -1054,7 +1052,7 @@ void TypeChecker::visit(MatchExpr& node) {
 				msg += missing[i];
 			}
 			reportError(node.line, node.col, msg,
-				"Add arms for missing variants or a '_' wildcard arm.");
+					"Add arms for missing variants or a '_' wildcard arm.");
 		}
 	}
 
@@ -1072,8 +1070,8 @@ void TypeChecker::visit(SwitchExpr& node) {
 		auto* enumTy = static_cast<EnumType*>(scrType.get());
 		if (enumTy->hasAnyPayload()) {
 			reportError(node.line, node.col,
-				"Use 'match' instead of 'switch' for tagged enums with payloads ('" +
-				enumTy->getName() + "')");
+					"Use 'match' instead of 'switch' for tagged enums with payloads ('" +
+					enumTy->getName() + "')");
 		}
 	}
 
@@ -1087,8 +1085,8 @@ void TypeChecker::visit(SwitchExpr& node) {
 				auto lblType = valueTypeOf(*lbl);
 				if (!scrType->equals(lblType.get())) {
 					reportError(node.line, node.col,
-						"Switch case label type mismatch: expected " + scrType->toString() +
-						" but got " + lblType->toString());
+							"Switch case label type mismatch: expected " + scrType->toString() +
+							" but got " + lblType->toString());
 				}
 			}
 		}
@@ -1173,9 +1171,9 @@ void TypeChecker::visit(CallExpr& node) {
 					const auto& expectedFields = variant->payloadFields;
 					if (expectedFields.size() != node.arguments.size()) {
 						reportError(node.line, node.col,
-							"Variant '" + enumTy->getName() + "::" + variant->name + "' expects " +
-							std::to_string(expectedFields.size()) + " argument(s), got " +
-							std::to_string(node.arguments.size()));
+								"Variant '" + enumTy->getName() + "::" + variant->name + "' expects " +
+								std::to_string(expectedFields.size()) + " argument(s), got " +
+								std::to_string(node.arguments.size()));
 					}
 
 					size_t checkCount = std::min(expectedFields.size(), node.arguments.size());
@@ -1184,8 +1182,8 @@ void TypeChecker::visit(CallExpr& node) {
 						auto argTy = valueTypeOf(*node.arguments[i]);
 						if (!isTypeCompatible(expectedFields[i].type, argTy.get())) {
 							reportError(node.line, node.col,
-								"Argument " + std::to_string(i + 1) + " of variant '" + variant->name +
-								"': expected " + expectedFields[i].type->toString() + " but got " + argTy->toString());
+									"Argument " + std::to_string(i + 1) + " of variant '" + variant->name +
+									"': expected " + expectedFields[i].type->toString() + " but got " + argTy->toString());
 						}
 					}
 
