@@ -38,6 +38,8 @@ enum class TokenKind {
 	MATCH,
 	SWITCH,
 	CASE,
+	EXTERN,
+	EXPORT,
 
 	// Literals
 	LIT_INT,

@@ -374,6 +374,10 @@ static inline TokenKind keywordOrIdent(std::string_view w) {
 				return TokenKind::STRUCT;
 			if (w == "switch")
 				return TokenKind::SWITCH;
+			if (w == "extern")
+				return TokenKind::EXTERN;
+			if (w == "export")
+				return TokenKind::EXPORT;
 			break;
 		case 7:
 			if (w == "private")

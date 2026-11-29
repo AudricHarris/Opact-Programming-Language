@@ -50,6 +50,10 @@ std::string Token::toString() {
 			return "SWITCH  ";
 		case TokenKind::CASE:
 			return "CASE  ";
+		case TokenKind::EXTERN:
+			return "EXTERN  ";
+		case TokenKind::EXPORT:
+			return "EXPORT  ";
 		case TokenKind::LIT_INT:
 			return "LIT_INT  ";
 		case TokenKind::LIT_FLOAT:
