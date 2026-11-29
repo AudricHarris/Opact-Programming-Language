@@ -4,13 +4,17 @@
 #include "../CodeGenerator.hpp"
 #include "../DynArray.hpp"
 #include "../StringUtil.hpp"
+#include <llvm/IR/CallingConv.h>
+#include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
 
 using namespace codegen_detail;
 
-static void applyAbiAttributes(llvm::Function* fn, const FunctionDeclExpr& node) {
+namespace {
+
+void applyAbiAttributes(llvm::Function* fn, const FunctionDeclExpr& node) {
 	if (!fn) return;
 
 	const bool isCAbi = node.abi.has_value() && *node.abi == "C";
@@ -18,21 +22,24 @@ static void applyAbiAttributes(llvm::Function* fn, const FunctionDeclExpr& node)
 		fn->setCallingConv(llvm::CallingConv::C);
 	}
 
-	if (node.isExtern && !node.body) {
-		fn->setLinkage(llvm::Function::ExternalLinkage);
-	} else if (node.isExport || isCAbi) {
+	if (!node.body || node.isExtern || node.isExport || isCAbi) {
 		fn->setLinkage(llvm::Function::ExternalLinkage);
 	}
 }
 
+} // namespace
+
 void CodeGenerator::visit(FunctionDeclExpr& node) {
 	llvm::Function* fn = declareFunction(node);
-	if (!fn || !node.body) return;
+	if (!fn) return;
 
 	applyAbiAttributes(fn, node);
 
 	if (!node.body) return;
-	if (!fn->empty()) { error("Redefinition of function '" + node.name + "'"); return; }
+	if (!fn->empty()) {
+		error("Redefinition of function '" + node.name + "'");
+		return;
+	}
 
 	// Save state so nested declarations don't corrupt the outer function.
 	auto savedIP   = builder.saveIP();
@@ -94,7 +101,10 @@ void CodeGenerator::visit(StructDeclExpr& node) {
 	std::vector<llvm::Type*> fieldTypes;
 	for (const auto& f : node.attributes) {
 		llvm::Type* ft = mapType(f.type);
-		if (!ft || ft->isVoidTy()) { error("Invalid type for field '" + f.name + "'"); return; }
+		if (!ft || ft->isVoidTy()) {
+			error("Invalid type for field '" + f.name + "'");
+			return;
+		}
 		fieldTypes.push_back(ft);
 		info.fieldNames.push_back(f.name);
 		info.fieldIsRef.push_back(f.type.isReference);

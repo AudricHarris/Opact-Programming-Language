@@ -4,11 +4,20 @@
 #include "../CodeGenerator.hpp"
 #include "../DynArray.hpp"
 #include "../StringUtil.hpp"
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
 
 using namespace codegen_detail;
+
+namespace {
+
+bool hasTerminator(llvm::BasicBlock* bb) {
+	return bb && !bb->empty() && bb->back().isTerminator();
+}
+
+} // namespace
 
 void CodeGenerator::visit(Block& node) {
 	// At module level: register structs and function prototypes first so
@@ -36,23 +45,44 @@ void CodeGenerator::visit(Block& node) {
 }
 
 void CodeGenerator::visit(IfExpr& node) {
-	llvm::Value* cond = toBool(emit(node.condition.get()));
-	if (!cond || !node.ifBranch) return;
+	llvm::Value* rawCond = node.condition ? emit(node.condition.get()) : nullptr;
+	if (!rawCond || !node.ifBranch || !currentFn) {
+		lastValue = nullptr;
+		return;
+	}
+
+	llvm::BasicBlock* condEndBB = builder.GetInsertBlock();
+	if (!condEndBB) {
+		lastValue = nullptr;
+		return;
+	}
+
+	llvm::Value* cond = toBool(rawCond);
+	if (!cond) {
+		lastValue = nullptr;
+		return;
+	}
 
 	auto* thenBB  = llvm::BasicBlock::Create(context, "then", currentFn);
-	auto* elseBB  = (node.elseBranch && *node.elseBranch) ? llvm::BasicBlock::Create(context, "else", currentFn) : nullptr;
+	auto* elseBB  = (node.elseBranch && *node.elseBranch)
+		? llvm::BasicBlock::Create(context, "else", currentFn)
+		: nullptr;
 	auto* mergeBB = llvm::BasicBlock::Create(context, "ifcont", currentFn);
 
 	builder.CreateCondBr(cond, thenBB, elseBB ? elseBB : mergeBB);
 
+	// then branch
 	builder.SetInsertPoint(thenBB);
 	emit(node.ifBranch.get());
 	llvm::Value* thenVal = lastValue;
+	bool thenFellThrough = !hasTerminator(builder.GetInsertBlock());
 	branchIfOpen(mergeBB);
 	llvm::BasicBlock* thenEndBB = builder.GetInsertBlock();
-	bool thenReachesMerge = !thenEndBB->empty() && thenEndBB->back().isTerminator() &&
-	                        thenEndBB->back().getSuccessor(0) == mergeBB;
+	bool thenReachesMerge = thenFellThrough &&
+		hasTerminator(thenEndBB) &&
+		llvm::is_contained(thenEndBB->back().successors(), mergeBB);
 
+	// else branch
 	llvm::Value* elseVal = nullptr;
 	llvm::BasicBlock* elseEndBB = nullptr;
 	bool elseReachesMerge = false;
@@ -61,18 +91,47 @@ void CodeGenerator::visit(IfExpr& node) {
 		builder.SetInsertPoint(elseBB);
 		emit(node.elseBranch->get());
 		elseVal = lastValue;
+		bool elseFellThrough = !hasTerminator(builder.GetInsertBlock());
 		branchIfOpen(mergeBB);
 		elseEndBB = builder.GetInsertBlock();
-		elseReachesMerge = !elseEndBB->empty() && elseEndBB->back().isTerminator() &&
-		                   elseEndBB->back().getSuccessor(0) == mergeBB;
+		elseReachesMerge = elseFellThrough &&
+			hasTerminator(elseEndBB) &&
+			llvm::is_contained(elseEndBB->back().successors(), mergeBB);
 	}
 
 	builder.SetInsertPoint(mergeBB);
 
-	if (elseBB && thenReachesMerge && elseReachesMerge && thenVal && elseVal) {
+	auto isSafeBranchValue = [&](llvm::Value* v, llvm::BasicBlock* expectedBB) -> bool {
+		if (!v || !expectedBB) return false;
+		if (llvm::isa<llvm::Constant>(v) || llvm::isa<llvm::Argument>(v)) return true;
+		if (auto* inst = llvm::dyn_cast<llvm::Instruction>(v)) {
+			llvm::BasicBlock* p = inst->getParent();
+			return p != nullptr && p->getParent() == currentFn && p == expectedBB;
+		}
+		return false;
+	};
+
+	if (elseBB && thenReachesMerge && elseReachesMerge &&
+			isSafeBranchValue(thenVal, thenEndBB) && isSafeBranchValue(elseVal, elseEndBB)) {
 		llvm::Type* phiType = thenVal->getType();
-		llvm::Value* coercedElse = coerce(elseVal, phiType);
-		if (coercedElse && !phiType->isVoidTy()) {
+		if (!phiType || phiType->isVoidTy()) {
+			lastValue = nullptr;
+			return;
+		}
+
+		llvm::Value* coercedElse = elseVal;
+		if (elseVal->getType() != phiType) {
+			auto savedIP = builder.saveIP();
+			if (hasTerminator(elseEndBB)) {
+				builder.SetInsertPoint(&elseEndBB->back());
+			} else {
+				builder.SetInsertPoint(elseEndBB);
+			}
+			coercedElse = coerce(elseVal, phiType);
+			builder.restoreIP(savedIP);
+		}
+
+		if (coercedElse && isSafeBranchValue(coercedElse, elseEndBB)) {
 			auto* phi = builder.CreatePHI(phiType, 2, "yieldval");
 			phi->addIncoming(thenVal, thenEndBB);
 			phi->addIncoming(coercedElse, elseEndBB);
@@ -93,7 +152,9 @@ void CodeGenerator::visit(WhileExpr& node) {
 
 	builder.CreateBr(condBB);
 	builder.SetInsertPoint(condBB);
-	llvm::Value* cond = toBool(emit(node.condition.get()));
+	llvm::Value* rawCond = emit(node.condition.get());
+	if (!rawCond) return;
+	llvm::Value* cond = toBool(rawCond);
 	if (!cond) return;
 	builder.CreateCondBr(cond, loopBB, afterBB);
 
@@ -144,7 +205,6 @@ void CodeGenerator::visit(YieldExpr& node) {
 	lastValue = emit(node.expr.get());
 }
 
-
 void CodeGenerator::visit(ReturnExpr& node) {
 	if (!currentFn) { error("'return' outside of a function"); return; }
 
@@ -164,17 +224,17 @@ void CodeGenerator::visit(ReturnExpr& node) {
 		if (!v) return;
 	}
 
-	// 2) Emit cleanups for every open scope (innermost first) WITHOUT popping
-	//    the compile-time stack. The returned pointer is excluded from freeing.
+	// Emit cleanups for every open scope (innermost first) WITHOUT popping
+	// the compile-time stack. The returned pointer is excluded from freeing.
 	llvm::Value* keep = (v && v->getType()->isPointerTy()) ? v : nullptr;
 	for (auto it = scopeCleanups.rbegin(); it != scopeCleanups.rend(); ++it) {
 		emitCleanups(*it, keep);
 	}
 
-	// 3) Return.
 	if (rt->isVoidTy()) builder.CreateRetVoid();
 	else builder.CreateRet(v);
 
 	startDeadBlock();
 	lastValue = nullptr;
 }
+

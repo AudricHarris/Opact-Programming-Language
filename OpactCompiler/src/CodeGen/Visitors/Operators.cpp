@@ -11,8 +11,18 @@
 using namespace codegen_detail;
 
 llvm::Value* CodeGenerator::emitBinary(BinaryOp op, llvm::Value* l, llvm::Value* r, bool isUnsigned) {
-	if (op == BinaryOp::And) return builder.CreateAnd(toBool(l), toBool(r), "andtmp");
-	if (op == BinaryOp::Or)  return builder.CreateOr(toBool(l),  toBool(r), "ortmp");
+	if (!l || !r) return nullptr;
+
+	if (op == BinaryOp::And) {
+		llvm::Value* lb = toBool(l);
+		llvm::Value* rb = toBool(r);
+		return (lb && rb) ? builder.CreateAnd(lb, rb, "andtmp") : nullptr;
+	}
+	if (op == BinaryOp::Or) {
+		llvm::Value* lb = toBool(l);
+		llvm::Value* rb = toBool(r);
+		return (lb && rb) ? builder.CreateOr(lb, rb, "ortmp") : nullptr;
+	}
 
 	llvm::Type* lt = l->getType();
 	llvm::Type* rt = r->getType();
@@ -212,7 +222,8 @@ void CodeGenerator::visit(UnaryExpr& node) {
 		lastValue = v->getType()->isFloatingPointTy() ? builder.CreateFNeg(v, "negtmp")
 			: builder.CreateNeg(v, "negtmp");
 	} else {
-		lastValue = builder.CreateNot(toBool(v), "nottmp");
+		llvm::Value* b = toBool(v);
+		lastValue = b ? builder.CreateNot(b, "nottmp") : nullptr;
 	}
 }
 
