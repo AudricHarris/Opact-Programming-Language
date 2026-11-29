@@ -19,7 +19,7 @@ enum class DataType {
 	I8, I16, I32, I64, Int,
 	U8, U16, U32, U64, UInt,
 	F32, F64, Float,
-	Bool, Char, Str, Void, Custom
+	Bool, Char, Str, Ptr, Void, Custom
 };
 
 struct TypeDesc {

@@ -261,6 +261,7 @@ DataType determineType(const Token& t)
 
 	if (word == "char") return DataType::Char;
 	if (word == "str")  return DataType::Str;
+	if (word == "ptr")  return DataType::Ptr;
 	if (word == "bool") return DataType::Bool;
 	if (word == "void") return DataType::Void;
 
