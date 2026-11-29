@@ -2,7 +2,7 @@
 #include <string>
 
 // This only serves for debugging //
-std::string Token::toString() {
+std::string Token::toString() const {
 	switch (this->kind) {
 		case TokenKind::IDENTIFIER:
 			return "IDENTIFIER	";
