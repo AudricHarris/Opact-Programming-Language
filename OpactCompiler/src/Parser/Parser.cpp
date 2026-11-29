@@ -149,6 +149,8 @@ ExprPtr Parser::parseTopLevel()
 	bool isExport = false;
 	std::optional<std::string> exportAbi;
 
+	Token peeked = this->peek();
+	std::cout << this->peek().getWord() << " : " << this->peek().toString() << "\n";
 	if (this->check(TokenKind::EXPORT))
 	{
 		isExport = true;
@@ -682,7 +684,6 @@ bool Parser::parseIsVarDecl()
 ExprPtr Parser::parseExtern()
 {
 	Token externTok = this->consume(); // consume TokenKind::EXTERN
-
 	std::optional<std::string> abi;
 	if (this->check(TokenKind::LIT_STRING))
 	{
@@ -697,7 +698,6 @@ ExprPtr Parser::parseExtern()
 
 		while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 		{
-			this->expect(TokenKind::FN, "Expected 'fn' inside extern block");
 			block->expressions.push_back(this->parseFunction(std::nullopt, true, false, abi));
 			this->expect(TokenKind::SEMI, "Expected ';' after extern function declaration");
 		}
