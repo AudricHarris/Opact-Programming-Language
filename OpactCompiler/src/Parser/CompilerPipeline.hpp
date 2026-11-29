@@ -33,6 +33,43 @@ struct Module {
 	ExprPtr astRoot;
 };
 
+// Simple temporary Project file
+static std::string trimLine(const std::string& s) {
+	size_t start = s.find_first_not_of(" \t\r\n");
+	if (start == std::string::npos) return "";
+	size_t end = s.find_last_not_of(" \t\r\n");
+	return s.substr(start, end - start + 1);
+}
+
+static std::string depToLinkFlags(const std::string& dep) {
+	if (dep == "raylib") return " -lraylib -lGL -lm -lpthread -ldl -lrt -lX11";
+	if (dep == "glfw")   return " -lglfw";
+	if (dep == "gl")     return " -lGL";
+	return " -l" + dep;
+}
+
+static std::string loadProjectDepsFlags(const std::string& sourceFilePath) {
+	fs::path opmPath = fs::path(sourceFilePath).parent_path() / "Project.opm";
+	std::ifstream in(opmPath);
+	if (!in.is_open()) return "";
+
+	std::string flags;
+	std::string line;
+	while (std::getline(in, line)) {
+		std::string dep = trimLine(line);
+		if (dep.empty() || dep[0] == '#' ||
+			(dep.size() >= 2 && dep[0] == '/' && dep[1] == '/')) {
+			continue;
+		}
+		flags += depToLinkFlags(dep);
+	}
+	return flags;
+}
+
+// this needs to be improved and deleted
+
+
+
 class CompilerPipeline {
 	private:
 		std::mutex queueMutex;
@@ -237,7 +274,7 @@ class CompilerPipeline {
 				std::string exePath = path.substr(0, path.find_last_of('.')) + ".x";
 				std::string command = "clang -Wno-override-module";
 				for (const auto& f : files) command += " \"" + f + "\"";
-				command += " -o \"" + exePath + "\" -lm";
+				command += " -o \"" + exePath + "\" -lm" + loadProjectDepsFlags(path);
 
 				if (std::system(command.c_str()) == 0)
 					std::cout << "Successfully compiled executable to: " << exePath << "\n";
