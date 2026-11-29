@@ -10,9 +10,28 @@
 
 using namespace codegen_detail;
 
+static void applyAbiAttributes(llvm::Function* fn, const FunctionDeclExpr& node) {
+	if (!fn) return;
+
+	const bool isCAbi = node.abi.has_value() && *node.abi == "C";
+	if (isCAbi) {
+		fn->setCallingConv(llvm::CallingConv::C);
+	}
+
+	if (node.isExtern && !node.body) {
+		fn->setLinkage(llvm::Function::ExternalLinkage);
+	} else if (node.isExport || isCAbi) {
+		fn->setLinkage(llvm::Function::ExternalLinkage);
+	}
+}
+
 void CodeGenerator::visit(FunctionDeclExpr& node) {
 	llvm::Function* fn = declareFunction(node);
 	if (!fn || !node.body) return;
+
+	applyAbiAttributes(fn, node);
+
+	if (!node.body) return;
 	if (!fn->empty()) { error("Redefinition of function '" + node.name + "'"); return; }
 
 	// Save state so nested declarations don't corrupt the outer function.
@@ -27,6 +46,7 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 	pushScope();
 	size_t idx = 0;
 	for (auto& arg : fn->args()) {
+		if (idx >= node.params.size()) break;
 		const auto& paramDesc = node.params[idx++];
 		const std::string& pname = paramDesc.name;
 		arg.setName(pname);
