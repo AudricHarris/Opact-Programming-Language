@@ -146,9 +146,27 @@ ExprPtr Parser::parseModule()
 
 ExprPtr Parser::parseTopLevel()
 {
+	bool isExport = false;
+	std::optional<std::string> exportAbi;
+
+	if (this->check(TokenKind::EXPORT))
+	{
+		isExport = true;
+		this->consume(); // consume TokenKind::EXPORT
+		if (this->check(TokenKind::LIT_STRING))
+		{
+			exportAbi = this->consume().getWord();
+		}
+	}
+
 	std::optional<Token> visibility;
 	if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
 		visibility = this->consume();
+
+	if (!isExport && this->check(TokenKind::EXTERN))
+	{
+		return this->parseExtern();
+	}
 
 	if (this->check(TokenKind::IMPORT))
 	{
@@ -157,12 +175,12 @@ ExprPtr Parser::parseTopLevel()
 
 	if (this->check(TokenKind::FN))
 	{
-		return this->parseFunction(visibility); 
+		return this->parseFunction(visibility, false, isExport, exportAbi);
 	}
 
 	if (this->check(TokenKind::STRUCT))
 	{
-		return this->parseStruct(visibility); 
+		return this->parseStruct(visibility);
 	}
 
 	if (this->check(TokenKind::ENUM))
@@ -661,7 +679,49 @@ bool Parser::parseIsVarDecl()
 	return (nextKind == TokenKind::ASSIGN || nextKind == TokenKind::SEMI || nextKind == TokenKind::COLON);
 }
 
-ExprPtr Parser::parseFunction(std::optional<Token> visib)
+ExprPtr Parser::parseExtern()
+{
+	Token externTok = this->consume(); // consume TokenKind::EXTERN
+
+	std::optional<std::string> abi;
+	if (this->check(TokenKind::LIT_STRING))
+	{
+		abi = this->consume().getWord(); // e.g. "C"
+	}
+
+	if (this->match(TokenKind::LBRACE))
+	{
+		auto block = std::make_unique<Block>();
+		block->line = externTok.getLine();
+		block->col = externTok.getColumn();
+
+		while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
+		{
+			this->expect(TokenKind::FN, "Expected 'fn' inside extern block");
+			block->expressions.push_back(this->parseFunction(std::nullopt, true, false, abi));
+			this->expect(TokenKind::SEMI, "Expected ';' after extern function declaration");
+		}
+
+		this->expect(TokenKind::RBRACE, "Expected '}' at end of extern block");
+		return block;
+	}
+
+	if (this->check(TokenKind::FN))
+	{
+		ExprPtr fnDecl = this->parseFunction(std::nullopt, true, false, abi);
+		this->expect(TokenKind::SEMI, "Expected ';' after extern function declaration");
+		return fnDecl;
+	}
+
+	std::string error = this->generateError(
+		this->peek().getKind(),
+		"Expected '{' or 'fn' after 'extern'"
+	);
+	std::cerr << error;
+	throw std::runtime_error(error);
+}
+
+ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool isExport, std::optional<std::string> abi)
 {
 	this->consume(); // consume TokenKind::FN
 
@@ -770,7 +830,11 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib)
 		}
 	}
 
-	ExprPtr body = this->parseBlock();
+	ExprPtr body = nullptr;
+	if (!isExtern)
+	{
+		body = this->parseBlock();
+	}
 
 	return makeNode<FunctionDeclExpr>(
 			nameTok,
@@ -778,7 +842,11 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib)
 			std::move(params),
 			std::move(returnType),
 			std::move(body),
-			isPublic
+			isPublic,
+			false,
+			isExtern,
+			isExport,
+			std::move(abi)
 			);
 }
 

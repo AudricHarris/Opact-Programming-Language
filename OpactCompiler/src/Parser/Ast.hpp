@@ -807,9 +807,30 @@ struct FunctionDeclExpr : Expression {
 	ExprPtr body;
 	bool isPublic = false;
 	bool isStatic = false;
+	bool isExtern = false;
+	bool isExport = false;
+	std::optional<std::string> abi;
 
-	FunctionDeclExpr(std::string name = "", std::vector<Parameter> params = {}, TypeDesc returnType = {}, ExprPtr body = nullptr, bool isPublic = false, bool isStatic = false)
-		: name(std::move(name)), params(std::move(params)), returnType(std::move(returnType)), body(std::move(body)), isPublic(isPublic), isStatic(isStatic) {}
+	FunctionDeclExpr(
+		std::string name = "",
+		std::vector<Parameter> params = {},
+		TypeDesc returnType = {},
+		ExprPtr body = nullptr,
+		bool isPublic = false,
+		bool isStatic = false,
+		bool isExtern = false,
+		bool isExport = false,
+		std::optional<std::string> abi = std::nullopt
+	)
+		: name(std::move(name)),
+		  params(std::move(params)),
+		  returnType(std::move(returnType)),
+		  body(std::move(body)),
+		  isPublic(isPublic),
+		  isStatic(isStatic),
+		  isExtern(isExtern),
+		  isExport(isExport),
+		  abi(std::move(abi)) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
@@ -818,10 +839,23 @@ struct FunctionDeclExpr : Expression {
 		for (const auto& p : params) {
 			clonedParams.push_back(p.clone());
 		}
-		return std::make_unique<FunctionDeclExpr>(name, std::move(clonedParams), returnType, body ? body->clone() : nullptr, isPublic, isStatic);
+		return std::make_unique<FunctionDeclExpr>(
+			name,
+			std::move(clonedParams),
+			returnType,
+			body ? body->clone() : nullptr,
+			isPublic,
+			isStatic,
+			isExtern,
+			isExport,
+			abi
+		);
 	}
 
-	[[nodiscard]] virtual bool requiresSemicolon() const override { return false; }
+	// External declarations have no `{ ... }` body, so they end with `;`
+	[[nodiscard]] virtual bool requiresSemicolon() const override {
+		return isExtern && body == nullptr;
+	}
 };
 
 //-----------------------//

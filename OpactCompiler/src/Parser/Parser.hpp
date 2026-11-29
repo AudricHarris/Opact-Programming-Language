@@ -92,8 +92,16 @@ class Parser {
 		/** @brief Parse matches for enum */
 		ExprPtr parseMatch();
 
+		/** @brief Parse extern allows to import C functions */
+		ExprPtr parseExtern();
 		/** @brief Parse function decl with params and returns things */
-		ExprPtr parseFunction(std::optional<Token> visib);
+		ExprPtr parseFunction(
+				std::optional<Token> visib,
+				bool isExtern = false,
+				bool isExport = false,
+				std::optional<std::string> abi = std::nullopt
+				);
+
 		/** @brief Parses block so this is {[expressions]} so just a list of expressions */
 		ExprPtr parseBlock();
 		/** @brief parses the expression which could be var decl, if expressions, while expression, etc... */
