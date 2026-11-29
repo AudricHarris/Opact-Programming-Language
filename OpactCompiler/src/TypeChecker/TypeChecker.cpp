@@ -570,21 +570,22 @@ void TypeChecker::declareStructures(const StructDeclExpr& structures) {
 void TypeChecker::initialize(const ExprPtr& m) {
 	if (!m) return;
 
-	if (auto* block = dynamic_cast<Block*>(m.get())) {
-		for (const auto& expr : block->expressions) {
-			if (auto* fn = dynamic_cast<FunctionDeclExpr*>(expr.get())) {
-				this->declareFunction(*fn);
+	auto registerTopLevel = [&](auto& self, Expression* node) -> void {
+		if (!node) return;
+		if (auto* block = dynamic_cast<Block*>(node)) {
+			for (const auto& expr : block->expressions) {
+				self(self, expr.get());
 			}
-			else if (auto* structObj = dynamic_cast<StructDeclExpr*>(expr.get()))
-			{
-				this->declareStructures(*structObj);
-			}
-			else if (auto* enumObj = dynamic_cast<EnumDeclExpr*>(expr.get())) {
-				this->declareEnum(*enumObj);
-			}
+		} else if (auto* fn = dynamic_cast<FunctionDeclExpr*>(node)) {
+			this->declareFunction(*fn);
+		} else if (auto* structObj = dynamic_cast<StructDeclExpr*>(node)) {
+			this->declareStructures(*structObj);
+		} else if (auto* enumObj = dynamic_cast<EnumDeclExpr*>(node)) {
+			this->declareEnum(*enumObj);
 		}
-	}
+	};
 
+	registerTopLevel(registerTopLevel, m.get());
 	typeOf(*m);
 }
 
