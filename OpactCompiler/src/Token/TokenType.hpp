@@ -138,7 +138,7 @@ class Token {
 		int getColumn() const { return this->column; }
 
 		/// @brief Returns a human-readable string representation of the token kind.
-		std::string toString();
+		std::string toString() const;
 };
 
 #endif // TOKEN_TYPE_HPP
