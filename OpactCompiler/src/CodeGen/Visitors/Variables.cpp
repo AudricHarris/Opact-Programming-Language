@@ -56,8 +56,12 @@ void CodeGenerator::visit(VarDeclExpr& node) {
 
 	llvm::StructType* st = nullptr;
 	if (node.type.type == DataType::Custom) {
-		auto it = structs.find(node.type.customTypeName);
-		if (it != structs.end()) st = it->second.type;
+		if (!node.type.genericArgs.empty() && structTemplates_.count(node.type.customTypeName)) {
+			if (auto* si = getOrInstantiateStruct(node.type.customTypeName, node.type.genericArgs)) st = si->type;
+		} else {
+			auto it = structs.find(node.type.customTypeName);
+			if (it != structs.end()) st = it->second.type;
+		}
 	}
 
 	// For references to non-struct types remember what the pointer points at.

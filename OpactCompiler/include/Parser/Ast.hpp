@@ -15,5 +15,6 @@
 #include "Parser/Ast/Function.hpp"
 #include "Parser/Ast/Visitor.hpp"
 #include "Parser/Ast/Accept.hpp"
+#include "Parser/Ast/GenericSubstitute.hpp"
 
 #endif // AST_HPP

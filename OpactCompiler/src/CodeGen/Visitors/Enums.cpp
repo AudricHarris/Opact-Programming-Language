@@ -388,26 +388,127 @@ void CodeGenerator::visit(MatchExpr& node) {
 	llvm::Value* scrVal = emit(node.scrutinee.get());
 	if (!scrVal) return;
 
+	bool hasLiteral = false;
+	bool hasVariant = false;
+	for (const auto& arm : node.arms) {
+		if (arm.pattern.kind == MatchPattern::Kind::Literal) hasLiteral = true;
+		else if (arm.pattern.kind == MatchPattern::Kind::Variant) hasVariant = true;
+	}
+
 	const EnumInfo* einfo = nullptr;
-	if (auto* id = dynamic_cast<IdentifierExpr*>(node.scrutinee.get())) {
-		if (VarInfo* var = lookupVar(id->name)) {
-			llvm::Type* ty = var->pointee ? var->pointee : var->type;
-			einfo = findEnumStorageType(ty);
+	if (!hasLiteral) {
+		if (auto* id = dynamic_cast<IdentifierExpr*>(node.scrutinee.get())) {
+			if (VarInfo* var = lookupVar(id->name)) {
+				llvm::Type* ty = var->pointee ? var->pointee : var->type;
+				einfo = findEnumStorageType(ty);
+			}
+		} else if (auto* create = dynamic_cast<EnumCreateExpr*>(node.scrutinee.get())) {
+			auto eit = enums.find(create->enumName);
+			if (eit != enums.end()) einfo = &eit->second;
 		}
-	} else if (auto* create = dynamic_cast<EnumCreateExpr*>(node.scrutinee.get())) {
-		auto eit = enums.find(create->enumName);
-		if (eit != enums.end()) einfo = &eit->second;
+
+		if (!einfo) einfo = findEnumStorageType(scrVal->getType());
+		if (!einfo && hasVariant && !enums.empty()) einfo = &enums.begin()->second;
 	}
 
-	if (!einfo) {
-		einfo = findEnumStorageType(scrVal->getType());
-	}
-	if (!einfo && !enums.empty()) {
-		einfo = &enums.begin()->second;
-	}
+	if (hasLiteral || !einfo || !einfo->storageType) {
+		// Literal match: compare the value against each literal pattern.
+		llvm::BasicBlock* mergeBB = llvm::BasicBlock::Create(context, "match.end", currentFn);
+		std::vector<std::pair<llvm::BasicBlock*, llvm::Value*>> predValues;
 
-	if (!einfo || !einfo->storageType) {
-		error("Match scrutinee is not a known enum");
+		auto finishToMerge = [&](llvm::Value* val) {
+			llvm::BasicBlock* curBB = builder.GetInsertBlock();
+			if (curBB && (curBB->empty() || !curBB->back().isTerminator())) {
+				builder.CreateBr(mergeBB);
+				predValues.emplace_back(curBB, val);
+			}
+		};
+
+		const MatchArm* wildcardArm = nullptr;
+		for (const auto& arm : node.arms) {
+			if (arm.pattern.kind == MatchPattern::Kind::Wildcard) { wildcardArm = &arm; break; }
+		}
+
+		llvm::BasicBlock* checkBB = builder.GetInsertBlock();
+		for (size_t i = 0; i < node.arms.size(); ++i) {
+			const MatchArm& arm = node.arms[i];
+			if (arm.pattern.kind != MatchPattern::Kind::Literal || !arm.pattern.literal) continue;
+
+			llvm::BasicBlock* armBB = llvm::BasicBlock::Create(
+					context, "match.arm." + std::to_string(i), currentFn);
+			llvm::BasicBlock* nextBB = llvm::BasicBlock::Create(
+					context, "match.next." + std::to_string(i), currentFn);
+
+			builder.SetInsertPoint(checkBB);
+			llvm::Value* lblVal = emit(arm.pattern.literal.get());
+			if (!lblVal) return;
+
+			llvm::Value* eq = nullptr;
+			if (scrVal->getType()->isFloatingPointTy() || lblVal->getType()->isFloatingPointTy()) {
+				llvm::Value* l = coerce(scrVal, builder.getDoubleTy());
+				llvm::Value* r = coerce(lblVal, builder.getDoubleTy());
+				if (l && r) eq = builder.CreateFCmpOEQ(l, r, "match_eq");
+			} else if (scrVal->getType()->isPointerTy() && lblVal->getType()->isPointerTy()) {
+				auto strcmpFn = module->getOrInsertFunction("strcmp",
+						llvm::FunctionType::get(builder.getInt32Ty(), { builder.getPtrTy(), builder.getPtrTy() }, false));
+				llvm::Value* cmp = builder.CreateCall(strcmpFn,
+						{ builder.CreatePointerCast(scrVal, builder.getPtrTy(), "match_l"),
+						  builder.CreatePointerCast(lblVal, builder.getPtrTy(), "match_r") }, "match_strcmp");
+				eq = builder.CreateICmpEQ(cmp, builder.getInt32(0), "match_eq");
+			} else {
+				llvm::Value* r = coerce(lblVal, scrVal->getType());
+				if (r) eq = builder.CreateICmpEQ(scrVal, r, "match_eq");
+			}
+			if (!eq) {
+				error("Cannot compare match pattern with the scrutinee value");
+				return;
+			}
+
+			builder.CreateCondBr(eq, armBB, nextBB);
+
+			builder.SetInsertPoint(armBB);
+			if (arm.guard && *arm.guard) {
+				llvm::Value* g = emit(arm.guard->get());
+				if (!g) return;
+				g = toBool(g);
+				llvm::BasicBlock* guardOK = llvm::BasicBlock::Create(
+						context, "match.guard." + std::to_string(i), currentFn);
+				builder.CreateCondBr(g, guardOK, nextBB);
+				builder.SetInsertPoint(guardOK);
+			}
+			llvm::Value* bodyVal = arm.body ? emit(arm.body.get()) : nullptr;
+			finishToMerge(bodyVal);
+			checkBB = nextBB;
+		}
+
+		builder.SetInsertPoint(checkBB);
+		if (wildcardArm) {
+			llvm::Value* bodyVal = wildcardArm->body ? emit(wildcardArm->body.get()) : nullptr;
+			finishToMerge(bodyVal);
+		} else {
+			finishToMerge(nullptr);
+		}
+
+		builder.SetInsertPoint(mergeBB);
+		llvm::Type* phiTy = nullptr;
+		bool hasAnyVal = false;
+		bool sameTy = true;
+		for (const auto& [bb, val] : predValues) {
+			(void)bb;
+			if (!val || val->getType()->isVoidTy()) continue;
+			if (!phiTy) { phiTy = val->getType(); hasAnyVal = true; }
+			else if (val->getType() != phiTy) { sameTy = false; break; }
+		}
+		if (hasAnyVal && sameTy && phiTy && !phiTy->isVoidTy()) {
+			llvm::PHINode* phi = builder.CreatePHI(
+					phiTy, static_cast<unsigned>(predValues.size()), "match_phi");
+			for (const auto& [bb, val] : predValues) {
+				llvm::Value* inVal = (val && val->getType() == phiTy)
+						? val : llvm::PoisonValue::get(phiTy);
+				phi->addIncoming(inVal, bb);
+			}
+			lastValue = phi;
+		}
 		return;
 	}
 

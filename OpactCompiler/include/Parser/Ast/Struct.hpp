@@ -47,9 +47,14 @@ struct StructDeclExpr : Expression {
 	std::vector<StructureField> attributes;
 	bool isPublic = false;
 	bool isExport = false;
+	std::vector<std::string> typeParams; // empty for non-generic structs
+	std::vector<ExprPtr> methods;       // method declarations (fn ...) inside the struct body
 
-	StructDeclExpr(std::string name = "", std::vector<StructureField> attributes = {}, bool isPublic = false, bool isExport = false)
-		: name(std::move(name)), attributes(std::move(attributes)), isPublic(isPublic), isExport(isExport) {}
+	StructDeclExpr(std::string name = "", std::vector<StructureField> attributes = {}, bool isPublic = false,
+		bool isExport = false, std::vector<std::string> typeParams = {},
+		std::vector<ExprPtr> methods = {})
+		: name(std::move(name)), attributes(std::move(attributes)), isPublic(isPublic), isExport(isExport),
+		  typeParams(std::move(typeParams)), methods(std::move(methods)) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
@@ -59,8 +64,10 @@ struct StructDeclExpr : Expression {
 			clonedFields.push_back(f.clone());
 		}
 
-		return std::make_unique<StructDeclExpr>(name, std::move(clonedFields), isPublic, isExport);
+		return std::make_unique<StructDeclExpr>(name, std::move(clonedFields), isPublic, isExport, typeParams, cloneVector(methods));
 	}
+
+	[[nodiscard]] bool isGeneric() const { return !typeParams.empty(); }
 };
 
 #endif // AST_STRUCT_HPP

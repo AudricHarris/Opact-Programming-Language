@@ -91,6 +91,19 @@ private:
 	std::unordered_map<std::string, std::shared_ptr<EnumType>> instantiatedEnums_;
 	std::unordered_set<std::string> enumsInstantiating_;
 
+	// Generic struct and function templates and monomorphized instances.
+	std::unordered_map<std::string, const StructDeclExpr*> genericStructTemplates_;
+	std::unordered_map<std::string, std::shared_ptr<StructType>> instantiatedStructs_;
+	std::unordered_map<std::string, const FunctionDeclExpr*> genericFunctionTemplates_;
+	std::unordered_map<std::string, FunctionDeclExpr*> instantiatedFunctions_;
+	std::vector<ExprPtr> instantiatedFunctionStorage_;
+	std::unordered_set<std::string> functionsInstantiating_;
+
+	// Methods declared inside struct bodies: struct type name -> method name -> function name.
+	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> methodNames_;
+	std::unordered_map<std::string, std::vector<FunctionDeclExpr*>> unvisitedMethods_;
+	std::vector<ExprPtr> methodFunctionStorage_;
+
 	std::shared_ptr<Type> typeOf(Expression& node);
 	std::shared_ptr<Type> fromDesc(const TypeDesc& desc);
 	TypeDesc toDesc(const std::shared_ptr<Type>& type) const;
@@ -101,6 +114,14 @@ private:
 	std::shared_ptr<EnumType> buildEnumType(const EnumDeclExpr& enumDecl);
 	void declareEnum(const EnumDeclExpr& enumDecl);
 	void registerGenericEnum(const EnumDeclExpr& enumDecl);
+	void registerGenericStruct(const StructDeclExpr& decl);
+	void registerGenericFunction(const FunctionDeclExpr& fn);
+	std::shared_ptr<StructType> instantiateStruct(const std::string& name,
+	                                              const std::vector<TypeDesc>& args,
+	                                              size_t line, size_t col);
+	FunctionDeclExpr* instantiateFunction(const std::string& name,
+	                                      const std::vector<TypeDesc>& args,
+	                                      size_t line, size_t col);
 
 	std::shared_ptr<EnumType> instantiateEnum(const std::string& name,
 	                                          const std::vector<TypeDesc>& args,
@@ -116,6 +137,13 @@ private:
 	void reportError(const std::string& message);
 	bool isWritable(Expression& e);
 	std::shared_ptr<Type> valueTypeOf(Expression& node);
+
+	void declareStructMethods(const std::string& structName, const StructDeclExpr& decl,
+	                          const std::vector<TypeDesc>& args, bool queueBody = true);
+	void checkPendingMethods(const std::string& structName);
+	bool inferTypeArgs(const FunctionDeclExpr& tmpl,
+	                   const std::vector<std::shared_ptr<Type>>& argTypes,
+	                   std::vector<TypeDesc>& out, std::string& missingParam);
 
 	std::string escapingLocal(Expression& e);
 };

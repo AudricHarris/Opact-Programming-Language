@@ -33,13 +33,22 @@ llvm::Type* CodeGenerator::mapType(const TypeDesc& d) {
 		case DataType::Void:  base = builder.getVoidTy();    break;
 		case DataType::Custom: {
 								   if (!d.genericArgs.empty()) {
-									   EnumInfo* inst = getOrInstantiateEnum(d.customTypeName, d.genericArgs);
-									   if (!inst || !inst->storageType) return nullptr;
-									   base = inst->storageType;
+									   if (structTemplates_.count(d.customTypeName)) {
+										   StructInfo* inst = getOrInstantiateStruct(d.customTypeName, d.genericArgs);
+										   if (!inst || !inst->type) return nullptr;
+										   base = inst->type;
+									   } else if (enumTemplates_.count(d.customTypeName)) {
+										   EnumInfo* inst = getOrInstantiateEnum(d.customTypeName, d.genericArgs);
+										   if (!inst || !inst->storageType) return nullptr;
+										   base = inst->storageType;
+									   } else {
+										   error("Unknown generic type '" + d.customTypeName + "'");
+										   return nullptr;
+									   }
 									   break;
 								   }
-								   if (enumTemplates_.count(d.customTypeName)) {
-									   error("Generic enum '" + d.customTypeName + "' requires type arguments, e.g. " + d.customTypeName + "<i32>");
+								   if (enumTemplates_.count(d.customTypeName) || structTemplates_.count(d.customTypeName)) {
+									   error("Generic type '" + d.customTypeName + "' requires type arguments, e.g. " + d.customTypeName + "<i32>");
 									   return nullptr;
 								   }
 								   auto it = structs.find(d.customTypeName);
@@ -295,6 +304,10 @@ llvm::Type* CodeGenerator::getExprType(Expression* e) {
 	if (!e) return nullptr;
 	if (auto* sce = dynamic_cast<StructCreateExpr*>(e)) {
 		if (auto* id = dynamic_cast<IdentifierExpr*>(sce->structObj.get())) {
+			if (!id->typeArgs.empty() && structTemplates_.count(id->name)) {
+				auto* si = getOrInstantiateStruct(id->name, id->typeArgs);
+				if (si) return si->type;
+			}
 			auto it = structs.find(id->name);
 			if (it != structs.end()) return it->second.type;
 		}

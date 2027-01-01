@@ -357,11 +357,38 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as name");
 	std::string name = nameTok.getWord();
 
+	// Optional generic type parameters: struct Test<i>
+	std::vector<std::string> typeParams;
+	if (this->match(TokenKind::LT))
+	{
+		do {
+			Token tpTok = this->expect(TokenKind::IDENTIFIER, "Expected type parameter name");
+			typeParams.push_back(tpTok.getWord());
+		} while (this->match(TokenKind::COMMA));
+		this->expect(TokenKind::GT, "Expected '>' after type parameters");
+	}
+
 	this->expect(TokenKind::LBRACE, "Expected '{' for opening structure body");
 
 	std::vector<StructureField> fields;
-	do
+	std::vector<ExprPtr> methods;
+	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
+		if (this->check(TokenKind::FN))
+		{
+			methods.push_back(this->parseFunction(std::nullopt, false, false, std::nullopt));
+			this->match(TokenKind::SEMI);
+			continue;
+		}
+		if ((this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE)) &&
+			this->peekAt(1).getKind() == TokenKind::FN)
+		{
+			std::optional<Token> mvis = this->consume();
+			methods.push_back(this->parseFunction(mvis, false, false, std::nullopt));
+			this->match(TokenKind::SEMI);
+			continue;
+		}
+
 		TypeDesc ptype = this->parseTypeDesc(true);
 		bool isRef = ptype.isReference;
 		bool isMut = ptype.isMutable;
@@ -377,9 +404,9 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 		this->expect(TokenKind::SEMI, "Expected ';' after struct field");
 		fields.emplace_back(pnameTok.getWord(), std::move(ptype), isRef, isMut, std::move(defaultVal));
 	}
-	while (!this->match(TokenKind::RBRACE));
+	this->expect(TokenKind::RBRACE, "Expected '}' at end of structure body");
 
-	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, isExport);
+	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, isExport, std::move(typeParams), std::move(methods));
 }
 
 //-------------------//
@@ -478,6 +505,8 @@ ExprPtr Parser::parseEnum(std::optional<Token> visib, bool isExport)
 
 ExprPtr Parser::parseSwitch()
 {
+	// Legacy `switch` spelling. It lowers to the same MatchExpr as `match`,
+	// so the language has one pattern construct.
 	Token tok = this->peek();
 	this->expect(TokenKind::SWITCH, "Expected 'switch' at the start of a switch expression");
 	this->expect(TokenKind::LPAREN, "Expected '(' after 'switch'");
@@ -486,19 +515,17 @@ ExprPtr Parser::parseSwitch()
 
 	this->expect(TokenKind::LBRACE, "Expected '{' for opening switch body");
 
-	std::vector<SwitchCase> cases;
+	std::vector<MatchArm> arms;
 
 	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
 		bool isWildcard = false;
 		std::vector<ExprPtr> labels;
 
-		// Wildcard '_' (option A choisi ensemble)
 		if (this->check(TokenKind::IDENTIFIER) && this->peek().getWord() == "_")
 		{
-			Token wildTok = this->consume();
+			this->consume();
 			isWildcard = true;
-			labels.push_back(makeNode<IdentifierExpr>(wildTok, "_"));
 			this->expect(TokenKind::COLON, "Expected ':' after '_' in switch");
 		}
 		else
@@ -506,7 +533,7 @@ ExprPtr Parser::parseSwitch()
 			this->expect(TokenKind::CASE, "Expected 'case' or '_' inside switch");
 			do {
 				labels.push_back(this->parseExpression());
-			} while (this->match(TokenKind::COMMA)); // Supporte case 1, 2:
+			} while (this->match(TokenKind::COMMA));
 			this->expect(TokenKind::COLON, "Expected ':' after case label");
 		}
 
@@ -524,12 +551,20 @@ ExprPtr Parser::parseSwitch()
 			}
 		}
 
-		cases.emplace_back(isWildcard, std::move(labels), std::move(body));
+		if (isWildcard) {
+			arms.emplace_back(MatchPattern::wildcard(), std::move(body));
+		} else {
+			for (size_t i = 0; i < labels.size(); ++i) {
+				ExprPtr armBody = (i + 1 == labels.size()) ? std::move(body)
+					: (body ? body->clone() : nullptr);
+				arms.emplace_back(MatchPattern::literalPattern(std::move(labels[i])), std::move(armBody));
+			}
+		}
 	}
 
 	this->expect(TokenKind::RBRACE, "Expected '}' at end of switch body");
 
-	return makeNode<SwitchExpr>(tok, std::move(scrutinee), std::move(cases));
+	return makeNode<MatchExpr>(tok, std::move(scrutinee), std::move(arms));
 }
 
 ExprPtr Parser::parseMatch()
@@ -555,8 +590,20 @@ ExprPtr Parser::parseMatch()
 	{
 		MatchPattern pattern = MatchPattern::wildcard();
 
-		// 1. Wildcard '_'
-		if (this->check(TokenKind::IDENTIFIER) && this->peek().getWord() == "_")
+		bool isLiteralStart =
+			this->check(TokenKind::LIT_INT) || this->check(TokenKind::LIT_FLOAT) ||
+			this->check(TokenKind::LIT_CHAR) || this->check(TokenKind::LIT_STRING) ||
+			this->check(TokenKind::LIT_BOOL) ||
+			(this->check(TokenKind::SUB) &&
+			 (this->peekAt(1).getKind() == TokenKind::LIT_INT ||
+			  this->peekAt(1).getKind() == TokenKind::LIT_FLOAT));
+
+		// 1. Wildcard '_' or a literal pattern (1, 'a', "x", true, -1)
+		if (isLiteralStart)
+		{
+			pattern = MatchPattern::literalPattern(this->parseUnary());
+		}
+		else if (this->check(TokenKind::IDENTIFIER) && this->peek().getWord() == "_")
 		{
 			this->consume();
 			pattern = MatchPattern::wildcard();
@@ -770,6 +817,17 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as name");
 	std::string name = nameTok.getWord();
 
+	// Optional generic type parameters: fn PrintType<t>(...)
+	std::vector<std::string> typeParams;
+	if (this->match(TokenKind::LT))
+	{
+		do {
+			Token tpTok = this->expect(TokenKind::IDENTIFIER, "Expected type parameter name");
+			typeParams.push_back(tpTok.getWord());
+		} while (this->match(TokenKind::COMMA));
+		this->expect(TokenKind::GT, "Expected '>' after type parameters");
+	}
+
 	std::vector<Parameter> params;
 	this->expect(TokenKind::LPAREN, "Expected a '(' for opening function params");
 
@@ -820,7 +878,8 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 			false,
 			isExtern,
 			isExport,
-			std::move(abi)
+			std::move(abi),
+			std::move(typeParams)
 			);
 }
 
@@ -1255,9 +1314,9 @@ ExprPtr Parser::parseUnary()
 	return this->parsePostfix(std::move(expr));
 }
 
-bool Parser::lookaheadGenericEnumUse() const
+TokenKind Parser::genericArgsNextKind() const
 {
-	if (this->peek().getKind() != TokenKind::LT) return false;
+	if (this->peek().getKind() != TokenKind::LT) return TokenKind::END_OF_FILE;
 	int depth = 0;
 	for (size_t i = this->idx; i < this->tokens.size(); ++i) {
 		TokenKind k = this->tokens[i].getKind();
@@ -1266,15 +1325,15 @@ bool Parser::lookaheadGenericEnumUse() const
 		} else if (k == TokenKind::GT) {
 			depth--;
 			if (depth == 0) {
-				return i + 1 < this->tokens.size() &&
-					this->tokens[i + 1].getKind() == TokenKind::COLON_COLON;
+				return i + 1 < this->tokens.size()
+					? this->tokens[i + 1].getKind()
+					: TokenKind::END_OF_FILE;
 			}
-		} else if (k == TokenKind::END_OF_FILE || k == TokenKind::SEMI ||
-		           k == TokenKind::LBRACE || k == TokenKind::RBRACE) {
-			return false;
+		} else if (k == TokenKind::END_OF_FILE || k == TokenKind::SEMI) {
+			return TokenKind::END_OF_FILE;
 		}
 	}
-	return false;
+	return TokenKind::END_OF_FILE;
 }
 
 ExprPtr Parser::parsePostfix(ExprPtr expr)
@@ -1297,10 +1356,26 @@ ExprPtr Parser::parsePostfix(ExprPtr expr)
 	};
 
 	while (true) {
-		// 0. Generic enum use: Test<i32>::Variant
-		if (this->check(TokenKind::LT) && this->lookaheadGenericEnumUse()) {
-			if (auto* id = dynamic_cast<IdentifierExpr*>(expr.get())) {
-				id->typeArgs = this->parseTypeArguments();
+		// 0. Generic use: Test<i32>::Variant, Test<i32>{ ... } or Fn<i32>(...)
+		if (this->check(TokenKind::LT)) {
+			TokenKind after = this->genericArgsNextKind();
+			if (after == TokenKind::COLON_COLON || after == TokenKind::LBRACE) {
+				if (auto* id = dynamic_cast<IdentifierExpr*>(expr.get())) {
+					id->typeArgs = this->parseTypeArguments();
+					continue;
+				}
+			} else if (after == TokenKind::LPAREN && dynamic_cast<IdentifierExpr*>(expr.get())) {
+				Token tok = this->peek();
+				auto typeArgs = this->parseTypeArguments();
+				this->expect(TokenKind::LPAREN, "Expected '(' after type arguments");
+				std::vector<ExprPtr> args;
+				if (!this->check(TokenKind::RPAREN)) {
+					do {
+						args.push_back(this->parseExpression());
+					} while (this->match(TokenKind::COMMA));
+				}
+				this->expect(TokenKind::RPAREN, "Expected ')' after function arguments");
+				expr = makeNode<GenericCallExpr>(tok, std::move(expr), std::move(typeArgs), std::move(args));
 				continue;
 			}
 		}

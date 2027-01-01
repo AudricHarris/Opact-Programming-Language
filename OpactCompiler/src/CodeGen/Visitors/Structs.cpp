@@ -23,12 +23,18 @@ void CodeGenerator::visit(StructCreateExpr& node) {
 		return;
 	}
 
-	auto it = structs.find(id->name);
-	if (it == structs.end()) {
+	StructInfo* infoPtr = nullptr;
+	if (!id->typeArgs.empty()) {
+		infoPtr = getOrInstantiateStruct(id->name, id->typeArgs);
+	} else {
+		auto it = structs.find(id->name);
+		if (it != structs.end()) infoPtr = &it->second;
+	}
+	if (!infoPtr) {
 		error("Unknown structure type '" + id->name + "'");
 		return;
 	}
-	const StructInfo& info = it->second;
+	const StructInfo& info = *infoPtr;
 	llvm::StructType* llvmStructTy = info.type;
 
 	if (llvmStructTy->isOpaque()) {

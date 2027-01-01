@@ -229,6 +229,27 @@ private:
 	TypeDesc substituteTypeParams(const TypeDesc& desc, const EnumDeclExpr& tmpl,
 	                              const std::vector<TypeDesc>& args) const;
 
+	// Generic struct and function templates and monomorphized instances.
+	std::unordered_map<std::string, const StructDeclExpr*> structTemplates_;
+	std::unordered_map<std::string, const FunctionDeclExpr*> functionTemplates_;
+	std::vector<ExprPtr> genericFunctionStorage_;
+	std::unordered_map<std::string, FunctionDeclExpr*> instantiatedFunctions_;
+	std::unordered_set<std::string> emittedGenericFunctions_;
+	StructInfo* getOrInstantiateStruct(const std::string& name, const std::vector<TypeDesc>& args);
+	FunctionDeclExpr* getOrInstantiateFunction(const std::string& name, const std::vector<TypeDesc>& args);
+
+	// Methods declared inside struct bodies.
+	struct StructMethodTemplate {
+		const StructDeclExpr* decl = nullptr;
+		std::vector<TypeDesc> args;
+	};
+	std::unordered_map<std::string, StructMethodTemplate> structMethodTemplates_;
+	std::unordered_set<std::string> emittedMethods_;
+	std::vector<ExprPtr> methodFunctionStorage_;
+	void registerStructMethodTemplates(const std::string& structName, const StructDeclExpr& decl,
+	                                   const std::vector<TypeDesc>& args);
+	void ensureStructMethod(const std::string& structName, const std::string& methodName);
+
 	//----------------------------------------------------------------------//
 	//  State                                                               //
 	//----------------------------------------------------------------------//

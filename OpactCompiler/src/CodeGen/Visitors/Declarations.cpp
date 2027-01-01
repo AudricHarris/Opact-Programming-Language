@@ -30,6 +30,10 @@ void applyAbiAttributes(llvm::Function* fn, const FunctionDeclExpr& node) {
 } // namespace
 
 void CodeGenerator::visit(FunctionDeclExpr& node) {
+	if (node.isGeneric()) {
+		functionTemplates_[node.name] = &node;
+		return;
+	}
 	llvm::Function* fn = declareFunction(node);
 	if (!fn) return;
 
@@ -51,6 +55,7 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 	builder.SetInsertPoint(llvm::BasicBlock::Create(context, "entry", fn));
 
 	pushScope();
+	scopes.emplace_back();
 	size_t idx = 0;
 	for (auto& arg : fn->args()) {
 		if (idx >= node.params.size()) break;
@@ -62,8 +67,12 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 		builder.CreateStore(&arg, slot);
 
 		llvm::StructType* st = nullptr;
-		auto it = structs.find(paramDesc.type.customTypeName);
-		if (it != structs.end()) st = it->second.type;
+		if (!paramDesc.type.genericArgs.empty() && structTemplates_.count(paramDesc.type.customTypeName)) {
+			if (auto* si = getOrInstantiateStruct(paramDesc.type.customTypeName, paramDesc.type.genericArgs)) st = si->type;
+		} else {
+			auto it = structs.find(paramDesc.type.customTypeName);
+			if (it != structs.end()) st = it->second.type;
+		}
 
 		llvm::Type* pointee = pointeeOf(paramDesc.type);
 		if (pointee && pointee->isStructTy()) pointee = nullptr;
@@ -74,6 +83,7 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 
 	emit(node.body.get());
 	emitDefaultReturn();
+	scopes.pop_back();
 	popScope();
 
 	currentFn = savedFn;
@@ -83,6 +93,11 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 }
 
 void CodeGenerator::visit(StructDeclExpr& node) {
+	if (node.isGeneric()) {
+		structTemplates_[node.name] = &node;
+		return;
+	}
+	registerStructMethodTemplates(node.name, node, {});
 	auto it = structs.find(node.name);
 	if (it == structs.end()) {
 		StructInfo info;

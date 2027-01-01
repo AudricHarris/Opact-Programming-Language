@@ -45,9 +45,29 @@ llvm::Value* CodeGenerator::emitRef(Expression* e) {
 	return emit(e);
 }
 
-void CodeGenerator::visit(GenericCallExpr&) {
-	error("Generic function calls are not supported yet");
+void CodeGenerator::visit(GenericCallExpr& node) {
 	lastValue = nullptr;
+
+	auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get());
+	if (!id) {
+		error("Only direct generic function calls are supported");
+		return;
+	}
+	auto* fn = getOrInstantiateFunction(id->name, node.typeArgs);
+	if (!fn) return;
+
+	if (emittedGenericFunctions_.insert(fn->name).second) {
+		visit(*fn);
+		if (hasErrors()) return;
+	} else if (!module->getFunction(fn->name)) {
+		declareFunction(*fn);
+	}
+
+	auto callee = std::make_unique<IdentifierExpr>(fn->name);
+	auto call = std::make_unique<CallExpr>(std::move(callee), std::move(node.arguments));
+	call->line = node.line;
+	call->col = node.col;
+	visit(*call);
 }
 
 CodeGenerator::VarInfo* CodeGenerator::lookupVar(const std::string& name) {

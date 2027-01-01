@@ -39,8 +39,8 @@ private:
 	TypeDesc parseTypeDesc(bool allowReference = true);
 	std::vector<TypeDesc> parseTypeArguments();
 
-	// Lookahead: true when the upcoming `<...>` is followed by `::`.
-	bool lookaheadGenericEnumUse() const;
+	// Token kind that follows the matching `>` of the upcoming `<...>`.
+	TokenKind genericArgsNextKind() const;
 
 protected:
 	void synchronize();

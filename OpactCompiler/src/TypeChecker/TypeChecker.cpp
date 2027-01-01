@@ -297,6 +297,110 @@ void TypeChecker::declareEnum(const EnumDeclExpr& enumDecl) {
 	declaredEnums_.insert(&enumDecl);
 }
 
+void TypeChecker::registerGenericStruct(const StructDeclExpr& decl) {
+	auto it = genericStructTemplates_.find(decl.name);
+	if (it != genericStructTemplates_.end() && it->second != &decl) {
+		reportError(decl.line, decl.col, "Redeclaration of generic struct: " + decl.name);
+		return;
+	}
+	std::unordered_set<std::string> seen;
+	for (const auto& tp : decl.typeParams) {
+		if (!seen.insert(tp).second) {
+			reportError(decl.line, decl.col,
+				"Duplicate type parameter '" + tp + "' in struct '" + decl.name + "'");
+		}
+	}
+	genericStructTemplates_[decl.name] = &decl;
+	declaredStructures_.insert(&decl);
+}
+
+void TypeChecker::registerGenericFunction(const FunctionDeclExpr& fn) {
+	auto it = genericFunctionTemplates_.find(fn.name);
+	if (it != genericFunctionTemplates_.end() && it->second != &fn) {
+		reportError(fn.line, fn.col, "Redeclaration of generic function: " + fn.name);
+		return;
+	}
+	std::unordered_set<std::string> seen;
+	for (const auto& tp : fn.typeParams) {
+		if (!seen.insert(tp).second) {
+			reportError(fn.line, fn.col,
+				"Duplicate type parameter '" + tp + "' in function '" + fn.name + "'");
+		}
+	}
+	genericFunctionTemplates_[fn.name] = &fn;
+}
+
+std::shared_ptr<StructType> TypeChecker::instantiateStruct(const std::string& name,
+		const std::vector<TypeDesc>& args, size_t line, size_t col) {
+	auto tit = genericStructTemplates_.find(name);
+	if (tit == genericStructTemplates_.end() || !tit->second) {
+		reportError(line, col, "Unknown generic struct type: " + name);
+		return std::make_shared<StructType>(name);
+	}
+	const StructDeclExpr& tmpl = *tit->second;
+	if (args.size() != tmpl.typeParams.size()) {
+		reportError(line, col,
+			"Struct '" + name + "' expects " + std::to_string(tmpl.typeParams.size()) +
+			" type argument(s), got " + std::to_string(args.size()));
+		return std::make_shared<StructType>(name);
+	}
+
+	std::string mangled = mangleGenericName(name, args);
+	auto cit = instantiatedStructs_.find(mangled);
+	if (cit != instantiatedStructs_.end()) return cit->second;
+
+	auto structure = std::make_shared<StructType>(mangled);
+	size_t offset = 0;
+	for (const auto& attr : tmpl.attributes) {
+		TypeDesc sub = substituteTypeDescParams(attr.type, tmpl.typeParams, args);
+		auto fieldType = fromDesc(sub);
+		structure->addField(attr.name, fieldType, offset);
+		if (sub.isUnsignedInteger()) unsignedFields_[mangled].insert(attr.name);
+		offset += fieldType->getSize();
+	}
+	structure->setSize(offset);
+	structure->setBaseName(name);
+	structure->setGenericArguments(args);
+	instantiatedStructs_[mangled] = structure;
+	if (!tmpl.methods.empty()) {
+		declareStructMethods(mangled, tmpl, args);
+		checkPendingMethods(mangled);
+	}
+	return structure;
+}
+
+FunctionDeclExpr* TypeChecker::instantiateFunction(const std::string& name,
+		const std::vector<TypeDesc>& args, size_t line, size_t col) {
+	auto tit = genericFunctionTemplates_.find(name);
+	if (tit == genericFunctionTemplates_.end() || !tit->second) {
+		reportError(line, col, "Unknown generic function: " + name);
+		return nullptr;
+	}
+	const FunctionDeclExpr& tmpl = *tit->second;
+	if (args.size() != tmpl.typeParams.size()) {
+		reportError(line, col,
+			"Function '" + name + "' expects " + std::to_string(tmpl.typeParams.size()) +
+			" type argument(s), got " + std::to_string(args.size()));
+		return nullptr;
+	}
+
+	std::string mangled = mangleGenericName(name, args);
+	auto cit = instantiatedFunctions_.find(mangled);
+	if (cit != instantiatedFunctions_.end()) return cit->second;
+
+	auto clone = tmpl.clone();
+	auto* fn = static_cast<FunctionDeclExpr*>(clone.get());
+	fn->name = mangled;
+	fn->typeParams.clear();
+	substituteExprTypeParams(fn, tmpl.typeParams, args);
+	instantiatedFunctionStorage_.push_back(std::move(clone));
+	instantiatedFunctions_[mangled] = fn;
+
+	declareFunction(*fn);
+	visit(*fn);
+	return fn;
+}
+
 void TypeChecker::registerGenericEnum(const EnumDeclExpr& enumDecl) {
 	auto it = genericEnumTemplates_.find(enumDecl.name);
 	if (it != genericEnumTemplates_.end() && it->second != &enumDecl) {
@@ -385,6 +489,7 @@ std::shared_ptr<EnumType> TypeChecker::instantiateEnum(const std::string& name,
 		enumTy->addVariant(field.name, tag, std::move(payload));
 	}
 	enumTy->setSize(prim(BuiltinType::Int)->getSize() + maxPayloadSize);
+	enumTy->setGenericArguments(args);
 	enumsInstantiating_.erase(mangled);
 	instantiatedEnums_[mangled] = enumTy;
 	return enumTy;
@@ -489,11 +594,18 @@ std::shared_ptr<Type> TypeChecker::fromDesc(const TypeDesc& d) {
 								   std::string name = d.customTypeName;
 								   if (name.empty() && d.customName) name = tokenText(*d.customName);
 								   if (!d.genericArgs.empty()) {
-									   baseType = instantiateEnum(name, d.genericArgs, 0, 0);
+									   if (genericEnumTemplates_.count(name)) {
+										   baseType = instantiateEnum(name, d.genericArgs, 0, 0);
+									   } else if (genericStructTemplates_.count(name)) {
+										   baseType = instantiateStruct(name, d.genericArgs, 0, 0);
+									   } else {
+										   reportError("Unknown generic type: " + name);
+										   return prim(BuiltinType::Void);
+									   }
 									   break;
 								   }
-								   if (genericEnumTemplates_.count(name)) {
-									   reportError("Generic enum '" + name + "' requires type arguments, e.g. " + name + "<i32>");
+								   if (genericEnumTemplates_.count(name) || genericStructTemplates_.count(name)) {
+									   reportError("Generic type '" + name + "' requires type arguments, e.g. " + name + "<i32>");
 									   return prim(BuiltinType::Void);
 								   }
 								   auto sym = scopeManager.lookup(name);
@@ -537,14 +649,28 @@ TypeDesc TypeChecker::toDesc(const std::shared_ptr<Type>& type) const {
 				case BuiltinType::Void:  d.type = DataType::Void;  break;
 			}
 			break;
-		case TypeKind::Struct:
+		case TypeKind::Struct: {
+			auto* st = static_cast<const StructType*>(type.get());
 			d.type = DataType::Custom;
-			d.customTypeName = static_cast<const StructType*>(type.get())->getName();
+			if (!st->getGenericArguments().empty()) {
+				d.customTypeName = st->getBaseName();
+				d.genericArgs = st->getGenericArguments();
+			} else {
+				d.customTypeName = st->getName();
+			}
 			break;
-		case TypeKind::Enum:
+		}
+		case TypeKind::Enum: {
+			auto* et = static_cast<const EnumType*>(type.get());
 			d.type = DataType::Custom;
-			d.customTypeName = static_cast<const EnumType*>(type.get())->getName();
+			if (!et->getGenericArguments().empty()) {
+				d.customTypeName = et->getBaseName();
+				d.genericArgs = et->getGenericArguments();
+			} else {
+				d.customTypeName = et->getName();
+			}
 			break;
+		}
 		case TypeKind::Array: {
 								  auto* arrType = static_cast<const ArrayType*>(type.get());
 								  d.dim.push_back(arrType->getArrayLength() == static_cast<size_t>(-1) ? -1 : static_cast<int>(arrType->getArrayLength()));
@@ -570,11 +696,12 @@ TypeDesc TypeChecker::toDesc(const std::shared_ptr<Type>& type) const {
 									  d.isMutable = refType->isMutable();
 
 									  TypeDesc innerDesc = toDesc(refType->getInnerType());
-									  d.type = innerDesc.type;
-									  d.customName = innerDesc.customName;
-									  d.customTypeName = innerDesc.customTypeName;
-									  d.dim = innerDesc.dim;
-									  break;
+  									d.type = innerDesc.type;
+									d.customName = innerDesc.customName;
+									d.customTypeName = innerDesc.customTypeName;
+									d.genericArgs = innerDesc.genericArgs;
+									d.dim = innerDesc.dim;
+									break;
 								  }
 	}
 	return d;
@@ -655,6 +782,10 @@ std::shared_ptr<StructType> TypeChecker::buildStructureType(const StructDeclExpr
 }
 
 void TypeChecker::declareFunction(const FunctionDeclExpr& fn) {
+	if (fn.isGeneric()) {
+		registerGenericFunction(fn);
+		return;
+	}
 	auto sym = std::make_shared<FunctionSymbol>(fn.name, buildFunctionType(fn));
 	if (!scopeManager.declare(fn.name, sym)) {
 		reportError(fn.line, fn.col, "Redeclaration of function: " + fn.name);
@@ -663,11 +794,18 @@ void TypeChecker::declareFunction(const FunctionDeclExpr& fn) {
 }
 
 void TypeChecker::declareStructures(const StructDeclExpr& structures) {
+	if (structures.isGeneric()) {
+		registerGenericStruct(structures);
+		return;
+	}
 	auto sym = std::make_shared<StructSymbol>(structures.name, buildStructureType(structures));
 	if (!scopeManager.declare(structures.name, sym)) {
 		reportError(structures.line, structures.col, "Redeclaration of structure: " + structures.name);
 	}
 	declaredStructures_.insert(&structures);
+	if (!structures.methods.empty()) {
+		declareStructMethods(structures.name, structures, {});
+	}
 }
 
 void TypeChecker::initialize(const ExprPtr& m) {
@@ -693,6 +831,11 @@ void TypeChecker::initialize(const ExprPtr& m) {
 }
 
 void TypeChecker::visit(FunctionDeclExpr& node) {
+	if (node.isGeneric()) {
+		registerGenericFunction(node);
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 	if (!declaredFunctions_.count(&node)) declareFunction(node);
 
 	if ((node.isExtern || node.isExport) && !isSupportedAbi(node.abi)) {
@@ -765,6 +908,91 @@ void TypeChecker::visit(FunctionDeclExpr& node) {
 	currentType = prim(BuiltinType::Void);
 }
 
+void TypeChecker::declareStructMethods(const std::string& structName, const StructDeclExpr& decl,
+		const std::vector<TypeDesc>& args, bool queueBody) {
+	if (methodNames_.count(structName)) return;
+	auto& table = methodNames_[structName];
+	for (auto& mExpr : decl.methods) {
+		auto* m = dynamic_cast<FunctionDeclExpr*>(mExpr.get());
+		if (!m) continue;
+
+		auto clone = m->clone();
+		auto* fn = static_cast<FunctionDeclExpr*>(clone.get());
+		const std::string methodName = fn->name;
+		fn->name = structName + "$" + methodName;
+		if (decl.isGeneric()) substituteExprTypeParams(fn, decl.typeParams, args);
+
+		TypeDesc thisType;
+		thisType.type = DataType::Custom;
+		thisType.customTypeName = decl.name;
+		thisType.genericArgs = args;
+		thisType.isReference = true;
+		thisType.isMutable = true;
+		fn->params.insert(fn->params.begin(), Parameter("this", thisType, true, true, std::nullopt));
+
+		methodFunctionStorage_.push_back(std::move(clone));
+		table[methodName] = fn->name;
+		declareFunction(*fn);
+		if (queueBody) unvisitedMethods_[structName].push_back(fn);
+	}
+}
+
+void TypeChecker::checkPendingMethods(const std::string& structName) {
+	auto it = unvisitedMethods_.find(structName);
+	if (it == unvisitedMethods_.end()) return;
+	auto pending = std::move(it->second);
+	unvisitedMethods_.erase(it);
+	for (auto* fn : pending) {
+		if (fn) visit(*fn);
+	}
+}
+
+bool TypeChecker::inferTypeArgs(const FunctionDeclExpr& tmpl,
+		const std::vector<std::shared_ptr<Type>>& argTypes,
+		std::vector<TypeDesc>& out, std::string& missingParam) {
+	std::vector<std::optional<TypeDesc>> binds(tmpl.typeParams.size());
+
+	auto unify = [&](auto&& self, const TypeDesc& p, const TypeDesc& a) -> void {
+		if (p.type == DataType::Custom && p.genericArgs.empty() && p.dim.empty()) {
+			for (size_t i = 0; i < tmpl.typeParams.size(); ++i) {
+				if (tmpl.typeParams[i] == p.customTypeName) {
+					if (!binds[i]) binds[i] = a;
+					return;
+				}
+			}
+		}
+		if (!p.dim.empty()) {
+			TypeDesc pp = p;
+			pp.dim.clear();
+			TypeDesc aa = a;
+			aa.dim.clear();
+			self(self, pp, aa);
+			return;
+		}
+		if (p.type == DataType::Custom && !p.genericArgs.empty()) {
+			if (a.type != DataType::Custom || a.customTypeName != p.customTypeName) return;
+			size_t n = std::min(p.genericArgs.size(), a.genericArgs.size());
+			for (size_t k = 0; k < n; ++k) self(self, p.genericArgs[k], a.genericArgs[k]);
+		}
+	};
+
+	size_t n = std::min(tmpl.params.size(), argTypes.size());
+	for (size_t i = 0; i < n; ++i) {
+		if (!argTypes[i]) continue;
+		unify(unify, tmpl.params[i].type, toDesc(stripRef(argTypes[i])));
+	}
+
+	out.clear();
+	for (size_t i = 0; i < tmpl.typeParams.size(); ++i) {
+		if (!binds[i]) {
+			missingParam = tmpl.typeParams[i];
+			return false;
+		}
+		out.push_back(*binds[i]);
+	}
+	return true;
+}
+
 void TypeChecker::visit(BorrowExpr& node) {
 	if (!node.expr) {
 		currentType = prim(BuiltinType::Void);
@@ -781,7 +1009,13 @@ void TypeChecker::visit(BorrowExpr& node) {
 
 // Structure
 void TypeChecker::visit(StructDeclExpr& node) {
+	if (node.isGeneric()) {
+		registerGenericStruct(node);
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 	if (!declaredStructures_.count(&node)) declareStructures(node);
+	if (!node.methods.empty()) checkPendingMethods(node.name);
 
 	scopeManager.enterScope();
 	for (const auto& p : node.attributes) {
@@ -1060,9 +1294,41 @@ void TypeChecker::visit(MatchExpr& node) {
 
 	auto scrType = valueTypeOf(*node.scrutinee);
 	if (scrType->getKind() != TypeKind::Enum) {
-		reportError(node.line, node.col,
-				"'match' requires an enum value, got " + scrType->toString());
-		currentType = prim(BuiltinType::Void);
+		bool reportedVariant = false;
+		std::shared_ptr<Type> commonArmType = nullptr;
+		bool mixedArmTypes = false;
+		for (const auto& arm : node.arms) {
+			if (arm.pattern.kind == MatchPattern::Kind::Variant) {
+				if (!reportedVariant) {
+					reportError(node.line, node.col,
+							"Variant pattern '" + arm.pattern.variantName +
+							"' requires an enum scrutinee, got " + scrType->toString());
+					reportedVariant = true;
+				}
+				continue;
+			}
+			if (arm.pattern.kind == MatchPattern::Kind::Literal && arm.pattern.literal) {
+				auto lblTy = valueTypeOf(*arm.pattern.literal);
+				if (!scrType->equals(lblTy.get()) && !(isNumeric(scrType) && isNumeric(lblTy))) {
+					reportError(node.line, node.col,
+							"Match pattern type mismatch: expected " + scrType->toString() +
+							" but got " + lblTy->toString());
+				}
+			}
+			scopeManager.enterScope();
+			if (arm.guard && *arm.guard) {
+				auto guardTy = valueTypeOf(**arm.guard);
+				if (!isPrim(guardTy, BuiltinType::Bool)) {
+					reportError(node.line, node.col,
+							"Match guard must be bool, got " + guardTy->toString());
+				}
+			}
+			auto bodyTy = arm.body ? typeOf(*arm.body) : prim(BuiltinType::Void);
+			scopeManager.exitScope();
+			if (!commonArmType) commonArmType = bodyTy;
+			else if (!commonArmType->equals(bodyTy.get())) mixedArmTypes = true;
+		}
+		currentType = (commonArmType && !mixedArmTypes) ? commonArmType : prim(BuiltinType::Void);
 		return;
 	}
 
@@ -1073,6 +1339,11 @@ void TypeChecker::visit(MatchExpr& node) {
 	bool mixedArmTypes = false;
 
 	for (const auto& arm : node.arms) {
+		if (arm.pattern.kind == MatchPattern::Kind::Literal) {
+			reportError(node.line, node.col,
+					"Literal pattern requires a value scrutinee, not enum '" + enumTy->getName() + "'");
+			continue;
+		}
 		if (arm.pattern.kind == MatchPattern::Kind::Wildcard) {
 			hasWildcard = true;
 
@@ -1254,6 +1525,52 @@ void TypeChecker::visit(CallExpr& node) {
 		return;
 	}
 
+	if (auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get());
+		id && id->typeArgs.empty() && genericFunctionTemplates_.count(id->name)) {
+		const FunctionDeclExpr* tmpl = genericFunctionTemplates_.find(id->name)->second;
+		if (tmpl->params.size() != node.arguments.size()) {
+			reportError(node.line, node.col, "Expected " + std::to_string(tmpl->params.size()) +
+				" argument(s) but got " + std::to_string(node.arguments.size()));
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
+		std::vector<std::shared_ptr<Type>> argTypes;
+		for (auto& arg : node.arguments) {
+			argTypes.push_back(arg ? typeOf(*arg) : prim(BuiltinType::Void));
+		}
+		std::vector<TypeDesc> inferred;
+		std::string missingParam;
+		if (!inferTypeArgs(*tmpl, argTypes, inferred, missingParam)) {
+			reportError(node.line, node.col,
+				"Cannot infer type parameter '" + missingParam + "' for function '" + id->name +
+				"'. Add explicit type arguments: " + id->name + "<...>(...)");
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
+		id->typeArgs = inferred;
+		auto* fn = instantiateFunction(id->name, inferred, node.line, node.col);
+		if (!fn) {
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
+		auto fnType = buildFunctionType(*fn);
+		const auto& params = fnType->getParamTypes();
+		if (params.size() != argTypes.size()) {
+			reportError(node.line, node.col, "Expected " + std::to_string(params.size()) +
+				" argument(s) but got " + std::to_string(argTypes.size()));
+		} else {
+			for (size_t i = 0; i < params.size(); ++i) {
+				auto actual = isRefType(params[i]) ? argTypes[i] : stripRef(argTypes[i]);
+				if (!isTypeCompatible(params[i], actual.get())) {
+					reportError(node.line, node.col, "Argument " + std::to_string(i + 1) +
+						": expected " + params[i]->toString() + " but got " + argTypes[i]->toString());
+				}
+			}
+		}
+		currentType = fnType->getReturnType();
+		return;
+	}
+
 	if (auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get())) {
 		if (!scopeManager.lookup(id->name)) {
 			if (id->name == "Random") {
@@ -1328,6 +1645,53 @@ void TypeChecker::visit(CallExpr& node) {
 					return;
 				}
 			}
+		}
+	}
+
+	if (auto* ma = dynamic_cast<MemberAccessExpr*>(node.callee.get())) {
+		if (!ma->object) {
+			reportError(node.line, node.col, "Method call has no receiver");
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
+		auto objType = typeOf(*ma->object);
+		auto baseType = stripRef(objType);
+		if (baseType->getKind() == TypeKind::Struct) {
+			auto* st = static_cast<StructType*>(baseType.get());
+			auto mit = methodNames_.find(st->getName());
+			if (mit == methodNames_.end() || !mit->second.count(ma->memberName)) {
+				reportError(node.line, node.col,
+					"Structure '" + st->getName() + "' has no method named '" + ma->memberName + "'");
+				currentType = prim(BuiltinType::Void);
+				return;
+			}
+			auto sym = scopeManager.lookup(mit->second[ma->memberName]);
+			if (!sym || sym->getType()->getKind() != TypeKind::Function) {
+				reportError(node.line, node.col,
+					"Method '" + ma->memberName + "' of structure '" + st->getName() + "' is not declared");
+				currentType = prim(BuiltinType::Void);
+				return;
+			}
+			auto* fn = static_cast<FunctionType*>(sym->getType().get());
+			std::vector<std::shared_ptr<Type>> argTypes;
+			for (auto& arg : node.arguments)
+				argTypes.push_back(arg ? typeOf(*arg) : prim(BuiltinType::Void));
+			const auto& params = fn->getParamTypes();
+			if (params.size() != argTypes.size() + 1) {
+				reportError(node.line, node.col, "Expected " +
+					std::to_string(params.empty() ? 0 : params.size() - 1) +
+					" argument(s) but got " + std::to_string(argTypes.size()));
+			} else {
+				for (size_t i = 0; i < argTypes.size(); ++i) {
+					auto actual = isRefType(params[i + 1]) ? argTypes[i] : stripRef(argTypes[i]);
+					if (!isTypeCompatible(params[i + 1], actual.get())) {
+						reportError(node.line, node.col, "Argument " + std::to_string(i + 1) +
+							": expected " + params[i + 1]->toString() + " but got " + argTypes[i]->toString());
+					}
+				}
+			}
+			currentType = fn->getReturnType();
+			return;
 		}
 	}
 
@@ -1488,14 +1852,24 @@ void TypeChecker::visit(ArrayIndexExpr& node) {
 
 void TypeChecker::visit(IdentifierExpr& node) {
 	if (!node.typeArgs.empty()) {
-		currentType = instantiateEnum(node.name, node.typeArgs, node.line, node.col);
+		if (genericStructTemplates_.count(node.name)) {
+			currentType = instantiateStruct(node.name, node.typeArgs, node.line, node.col);
+		} else {
+			currentType = instantiateEnum(node.name, node.typeArgs, node.line, node.col);
+		}
 		return;
 	}
 	auto symbol = scopeManager.lookup(node.name);
 	if (!symbol) {
-		if (genericEnumTemplates_.count(node.name)) {
+		if (genericEnumTemplates_.count(node.name) || genericStructTemplates_.count(node.name)) {
 			reportError(node.line, node.col,
-				"Generic enum '" + node.name + "' requires type arguments, e.g. " + node.name + "<i32>");
+				"Generic type '" + node.name + "' requires type arguments, e.g. " + node.name + "<i32>");
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
+		if (genericFunctionTemplates_.count(node.name)) {
+			reportError(node.line, node.col,
+				"Generic function '" + node.name + "' requires type arguments, e.g. " + node.name + "<i32>");
 			currentType = prim(BuiltinType::Void);
 			return;
 		}
@@ -1546,29 +1920,45 @@ void TypeChecker::visit(BinaryExpr& node) {
 	auto l = valueTypeOf(*node.left);
 	auto r = valueTypeOf(*node.right);
 
+	auto numericResult = [&]() -> std::shared_ptr<Type> {
+		if (isPrim(l, BuiltinType::Float) || isPrim(r, BuiltinType::Float))
+			return prim(BuiltinType::Float);
+		return l;
+	};
+
 	switch (node.op) {
 		case BinaryOp::Add:
-			if (!l->equals(r.get())) {
+			if (isNumeric(l) && isNumeric(r)) {
+				currentType = numericResult();
+			} else if (!l->equals(r.get())) {
 				reportError(node.line, node.col, "Type mismatch in binary operation: " + l->toString() + " vs " + r->toString());
-			} else if (!isNumeric(l) && !isPrim(l, BuiltinType::Str)) {
+				currentType = l;
+			} else if (!isPrim(l, BuiltinType::Str)) {
 				reportError(node.line, node.col, "Operator '+' requires numeric or string operands, got " + l->toString());
+				currentType = l;
+			} else {
+				currentType = l;
 			}
-			currentType = l;
 			break;
 
 		case BinaryOp::Sub: case BinaryOp::Mul:
 		case BinaryOp::Div: case BinaryOp::Mod: case BinaryOp::Power:
-			if (!l->equals(r.get())) {
+			if (isNumeric(l) && isNumeric(r)) {
+				currentType = numericResult();
+			} else if (!l->equals(r.get())) {
 				reportError(node.line, node.col, "Type mismatch in binary operation: " + l->toString() + " vs " + r->toString());
+				currentType = l;
 			} else if (!isNumeric(l)) {
 				reportError(node.line, node.col, "Arithmetic operator requires numeric operands, got " + l->toString());
+				currentType = l;
+			} else {
+				currentType = l;
 			}
-			currentType = l;
 			break;
 
 		case BinaryOp::Eq: case BinaryOp::Ne: case BinaryOp::Lt:
 		case BinaryOp::Gt: case BinaryOp::Le: case BinaryOp::Ge:
-			if (!l->equals(r.get())) {
+			if (!(isNumeric(l) && isNumeric(r)) && !l->equals(r.get())) {
 				reportError(node.line, node.col, "Cannot compare " + l->toString() + " with " + r->toString());
 			}
 			currentType = prim(BuiltinType::Bool);
@@ -1729,18 +2119,28 @@ void TypeChecker::visit(ImportExpr& node) {
 				if (fn->isPublic || fn->isExport) {
 					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), fn->name) != node.importedSymbols.end())) continue;
 
-					auto fnType = buildFunctionType(*fn);
-					auto sym = std::make_shared<FunctionSymbol>(fn->name, fnType);
-					scopeManager.declare(fn->name, sym);
+					if (fn->isGeneric()) {
+						registerGenericFunction(*fn);
+					} else {
+						auto fnType = buildFunctionType(*fn);
+						auto sym = std::make_shared<FunctionSymbol>(fn->name, fnType);
+						scopeManager.declare(fn->name, sym);
+					}
 				}
 			}
 			else if (auto* structure = dynamic_cast<StructDeclExpr*>(expr.get())) {
 				if (structure->isPublic || structure->isExport) {
 					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), structure->name) != node.importedSymbols.end())) continue;
 
-					auto structType = buildStructureType(*structure);
-					auto sym = std::make_shared<StructSymbol>(structure->name, structType);
-					scopeManager.declare(structure->name, sym);
+					if (structure->isGeneric()) {
+						registerGenericStruct(*structure);
+					} else {
+						auto structType = buildStructureType(*structure);
+						auto sym = std::make_shared<StructSymbol>(structure->name, structType);
+						scopeManager.declare(structure->name, sym);
+						if (!structure->methods.empty())
+							declareStructMethods(structure->name, *structure, {}, false);
+					}
 				}
 			}
 			else if (auto* enumDecl = dynamic_cast<EnumDeclExpr*>(expr.get())) {
@@ -1774,8 +2174,39 @@ void TypeChecker::visit(CastExpr& node) {
 }
 
 void TypeChecker::visit(GenericCallExpr& node) {
-	reportError(node.line, node.col, "Generic function calls are not supported yet");
-	currentType = prim(BuiltinType::Void);
+	auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get());
+	if (!id) {
+		reportError(node.line, node.col, "Only direct generic function calls are supported");
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
+	auto fn = instantiateFunction(id->name, node.typeArgs, node.line, node.col);
+	if (!fn) {
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
+
+	std::vector<std::shared_ptr<Type>> argTypes;
+	for (auto& arg : node.arguments) {
+		if (arg) argTypes.push_back(typeOf(*arg));
+	}
+
+	auto fnType = buildFunctionType(*fn);
+	const auto& params = fnType->getParamTypes();
+	if (params.size() != argTypes.size()) {
+		reportError(node.line, node.col, "Expected " + std::to_string(params.size()) +
+			" argument(s) but got " + std::to_string(argTypes.size()));
+	} else {
+		for (size_t i = 0; i < params.size(); ++i) {
+			auto actual = isRefType(params[i]) ? argTypes[i] : stripRef(argTypes[i]);
+			if (!isTypeCompatible(params[i], actual.get())) {
+				reportError(node.line, node.col, "Argument " + std::to_string(i + 1) +
+					": expected " + params[i]->toString() + " but got " + argTypes[i]->toString());
+			}
+		}
+	}
+
+	currentType = fnType->getReturnType();
 }
 
 // ---------- Assignment / ++ -- (with mutability enforcement) ----------

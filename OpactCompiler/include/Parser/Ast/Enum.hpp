@@ -120,12 +120,13 @@ struct EnumGetExpr : Expression {
 //   - Wildcard: `_`
 //   - Variant pattern: `Error` or `IsHuman(test)` or `IsHuman(_)`
 struct MatchPattern {
-	enum class Kind { Wildcard, Variant };
+	enum class Kind { Wildcard, Variant, Literal };
 
 	Kind kind = Kind::Wildcard;
 	std::optional<std::string> enumName;
 	std::string variantName;
 	std::vector<std::string> bindingNames;
+	ExprPtr literal; // used when kind == Literal
 
 	static MatchPattern wildcard() {
 		MatchPattern p;
@@ -142,8 +143,21 @@ struct MatchPattern {
 		return p;
 	}
 
+	static MatchPattern literalPattern(ExprPtr value) {
+		MatchPattern p;
+		p.kind = Kind::Literal;
+		p.literal = std::move(value);
+		return p;
+	}
+
 	[[nodiscard]] MatchPattern clone() const {
-		return MatchPattern{kind, enumName, variantName, bindingNames};
+		MatchPattern p;
+		p.kind = kind;
+		p.enumName = enumName;
+		p.variantName = variantName;
+		p.bindingNames = bindingNames;
+		p.literal = literal ? literal->clone() : nullptr;
+		return p;
 	}
 };
 

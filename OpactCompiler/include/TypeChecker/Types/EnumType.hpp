@@ -5,6 +5,7 @@
 #include <vector>
 #include "StructType.hpp"
 #include "Type.hpp"
+#include "Parser/Ast/TypeDesc.hpp"
 
 struct EnumVariantInfo {
 	std::string name;
@@ -20,6 +21,11 @@ public:
 	TypeKind getKind() const override { return TypeKind::Enum; }
 	const std::string& getName() const { return name_; }
 	const std::string& getBaseName() const { return baseName_; }
+	const std::vector<TypeDesc>& getGenericArguments() const { return genericArgs_; }
+
+	void setGenericArguments(std::vector<TypeDesc> args) {
+		genericArgs_ = std::move(args);
+	}
 
 	void addVariant(std::string variantName, int discriminant, std::vector<StructField> payload = {}) {
 		size_t idx = variants_.size();
@@ -53,6 +59,7 @@ public:
 private:
 	std::string name_;
 	std::string baseName_;
+	std::vector<TypeDesc> genericArgs_;
 	std::vector<EnumVariantInfo> variants_;
 	std::unordered_map<std::string, size_t> indexByName_;
 };

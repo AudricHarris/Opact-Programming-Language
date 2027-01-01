@@ -24,14 +24,21 @@ void CodeGenerator::visit(Block& node) {
 	// declaration order does not matter.
 	if (!currentFn) {
 		for (auto& e : node.expressions) {
-			if (auto* s = dynamic_cast<StructDeclExpr*>(e.get()); s && !structs.count(s->name)) {
-				StructInfo info;
-				info.type = llvm::StructType::create(context, s->name);
-				structs[s->name] = std::move(info);
+			if (auto* s = dynamic_cast<StructDeclExpr*>(e.get())) {
+				if (s->isGeneric()) {
+					structTemplates_[s->name] = s;
+				} else if (!structs.count(s->name)) {
+					StructInfo info;
+					info.type = llvm::StructType::create(context, s->name);
+					structs[s->name] = std::move(info);
+				}
 			}
 		}
 		for (auto& e : node.expressions) {
-			if (auto* f = dynamic_cast<FunctionDeclExpr*>(e.get())) declareFunction(*f);
+			if (auto* f = dynamic_cast<FunctionDeclExpr*>(e.get())) {
+				if (f->isGeneric()) functionTemplates_[f->name] = f;
+				else declareFunction(*f);
+			}
 		}
 	}
 

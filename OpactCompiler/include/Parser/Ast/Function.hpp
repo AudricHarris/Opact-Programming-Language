@@ -39,6 +39,7 @@ struct FunctionDeclExpr : Expression {
 	bool isExtern = false;
 	bool isExport = false;
 	std::optional<std::string> abi;
+	std::vector<std::string> typeParams; // empty for non-generic functions
 
 	FunctionDeclExpr(
 		std::string name = "",
@@ -49,7 +50,8 @@ struct FunctionDeclExpr : Expression {
 		bool isStatic = false,
 		bool isExtern = false,
 		bool isExport = false,
-		std::optional<std::string> abi = std::nullopt
+		std::optional<std::string> abi = std::nullopt,
+		std::vector<std::string> typeParams = {}
 	)
 		: name(std::move(name)),
 		  params(std::move(params)),
@@ -59,7 +61,8 @@ struct FunctionDeclExpr : Expression {
 		  isStatic(isStatic),
 		  isExtern(isExtern),
 		  isExport(isExport),
-		  abi(std::move(abi)) {}
+		  abi(std::move(abi)),
+		  typeParams(std::move(typeParams)) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
@@ -77,9 +80,12 @@ struct FunctionDeclExpr : Expression {
 			isStatic,
 			isExtern,
 			isExport,
-			abi
+			abi,
+			typeParams
 		);
 	}
+
+	[[nodiscard]] bool isGeneric() const { return !typeParams.empty(); }
 
 	// External declarations have no `{ ... }` body, so they end with `;`
 	[[nodiscard]] bool requiresSemicolon() const override {

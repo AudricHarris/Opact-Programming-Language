@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <vector>
 #include "Type.hpp"
+#include "Parser/Ast/TypeDesc.hpp"
 
 struct StructField {
 	std::string name;
@@ -13,11 +14,18 @@ struct StructField {
 
 class StructType : public Type {
 	public:
-		explicit StructType(std::string name) : name_(std::move(name)) {}
+		explicit StructType(std::string name) : name_(std::move(name)), baseName_(name_) {}
 
 		TypeKind getKind() const override { return TypeKind::Struct; }
 
 		const std::string& getName() const { return name_; }
+		const std::string& getBaseName() const { return baseName_; }
+		const std::vector<TypeDesc>& getGenericArguments() const { return genericArgs_; }
+
+		void setBaseName(const std::string& baseName) { baseName_ = baseName; }
+		void setGenericArguments(std::vector<TypeDesc> args) {
+			genericArgs_ = std::move(args);
+		}
 
 		void addField(const std::string& fieldName, std::shared_ptr<Type> type, size_t offset) {
 			fields_[fieldName] = {fieldName, type, offset};
@@ -45,6 +53,8 @@ class StructType : public Type {
 
 	private:
 		std::string name_;
+		std::string baseName_;
+		std::vector<TypeDesc> genericArgs_;
 		std::unordered_map<std::string, StructField> fields_;
 		std::vector<StructField> orderedFields_; // Preserves declaration order
 };
