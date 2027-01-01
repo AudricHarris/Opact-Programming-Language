@@ -343,6 +343,10 @@ static inline TokenKind keywordOrIdent(std::string_view w) {
 				return TokenKind::MUT;
 			break;
 		case 4:
+			if (w == "type")
+				return TokenKind::TYPE;
+			if (w == "impl")
+				return TokenKind::IMPL;
 			if (w == "else")
 				return TokenKind::ELSE;
 			if (w == "true")
@@ -355,6 +359,12 @@ static inline TokenKind keywordOrIdent(std::string_view w) {
 				return TokenKind::CASE;
 			break;
 		case 5:
+			if (w == "trait")
+				return TokenKind::TRAIT;
+			if (w == "embed")
+				return TokenKind::EMBED;
+			if (w == "class")
+				return TokenKind::CLASS;
 			if (w == "while")
 				return TokenKind::WHILE;
 			if (w == "false")

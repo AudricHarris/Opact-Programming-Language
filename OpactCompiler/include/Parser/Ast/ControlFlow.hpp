@@ -28,13 +28,14 @@ struct VarDeclExpr : Expression {
 	Token name;
 	TypeDesc type;
 	ExprPtr expr;
+	bool isConst = false;
 
-	VarDeclExpr(Token name, TypeDesc type, ExprPtr expr = nullptr)
-		: name(std::move(name)), type(std::move(type)), expr(std::move(expr)) {}
+	VarDeclExpr(Token name, TypeDesc type, ExprPtr expr = nullptr, bool isConst = false)
+		: name(std::move(name)), type(std::move(type)), expr(std::move(expr)), isConst(isConst) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
-		return std::make_unique<VarDeclExpr>(name, type, expr ? expr->clone() : nullptr);
+		return std::make_unique<VarDeclExpr>(name, type, expr ? expr->clone() : nullptr, isConst);
 	}
 };
 

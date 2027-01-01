@@ -40,6 +40,7 @@ struct FunctionDeclExpr : Expression {
 	bool isExport = false;
 	std::optional<std::string> abi;
 	std::vector<std::string> typeParams; // empty for non-generic functions
+	bool isMut = false; // `mut fn`: the method can modify its receiver
 
 	FunctionDeclExpr(
 		std::string name = "",
@@ -51,7 +52,8 @@ struct FunctionDeclExpr : Expression {
 		bool isExtern = false,
 		bool isExport = false,
 		std::optional<std::string> abi = std::nullopt,
-		std::vector<std::string> typeParams = {}
+		std::vector<std::string> typeParams = {},
+		bool isMut = false
 	)
 		: name(std::move(name)),
 		  params(std::move(params)),
@@ -62,7 +64,8 @@ struct FunctionDeclExpr : Expression {
 		  isExtern(isExtern),
 		  isExport(isExport),
 		  abi(std::move(abi)),
-		  typeParams(std::move(typeParams)) {}
+		  typeParams(std::move(typeParams)),
+		  isMut(isMut) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
@@ -81,11 +84,15 @@ struct FunctionDeclExpr : Expression {
 			isExtern,
 			isExport,
 			abi,
-			typeParams
+			typeParams,
+			isMut
 		);
 	}
 
 	[[nodiscard]] bool isGeneric() const { return !typeParams.empty(); }
+
+	// A method is mutable only when it uses `mut fn`.
+	[[nodiscard]] bool hasMutableSelf() const { return isMut; }
 
 	// External declarations have no `{ ... }` body, so they end with `;`
 	[[nodiscard]] bool requiresSemicolon() const override {

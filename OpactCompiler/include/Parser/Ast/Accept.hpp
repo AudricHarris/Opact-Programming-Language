@@ -17,6 +17,9 @@ inline void CallExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void GenericCallExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void StructCreateExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void StructDeclExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
+inline void TypeDeclExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
+inline void TraitDeclExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
+inline void ImplDeclExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void CastExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void AssignExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }
 inline void VarDeclExpr::accept(ASTVisitor& visitor) { visitor.visit(*this); }

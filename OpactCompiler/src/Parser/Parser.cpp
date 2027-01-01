@@ -190,9 +190,24 @@ ExprPtr Parser::parseTopLevel()
 		return this->parseFunction(visibility, false, isExport, exportAbi);
 	}
 
-	if (this->check(TokenKind::STRUCT))
+	if (this->check(TokenKind::STRUCT) || this->check(TokenKind::CLASS))
 	{
 		return this->parseStruct(visibility, isExport);
+	}
+
+	if (this->check(TokenKind::TYPE))
+	{
+		return this->parseTypeDecl(visibility);
+	}
+
+	if (this->check(TokenKind::TRAIT))
+	{
+		return this->parseTrait(visibility);
+	}
+
+	if (this->check(TokenKind::IMPL))
+	{
+		return this->parseImpl();
 	}
 
 	if (this->check(TokenKind::ENUM))
@@ -346,13 +361,9 @@ std::vector<TypeDesc> Parser::parseTypeArguments()
 
 ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 {
-	this->consume(); // TokenKind::STRUCT
+	this->consume(); // TokenKind::STRUCT or TokenKind::CLASS
 
-	bool isPublic = false;
-	if (visib.has_value() && visib->getKind() == TokenKind::PUBLIC)
-	{
-		isPublic = true;
-	}
+	bool isPublic = visib.has_value() && visib->getKind() == TokenKind::PUBLIC;
 
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as name");
 	std::string name = nameTok.getWord();
@@ -368,23 +379,77 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 		this->expect(TokenKind::GT, "Expected '>' after type parameters");
 	}
 
+	// Optional contracts: struct Player : Object, Movable
+	std::vector<std::string> conformsTo;
+	if (this->match(TokenKind::COLON))
+	{
+		do {
+			Token contractTok = this->expect(TokenKind::IDENTIFIER, "Expected contract type name after ':'");
+			conformsTo.push_back(contractTok.getWord());
+		} while (this->match(TokenKind::COMMA));
+	}
+
 	this->expect(TokenKind::LBRACE, "Expected '{' for opening structure body");
 
 	std::vector<StructureField> fields;
 	std::vector<ExprPtr> methods;
+	std::vector<EmbedDecl> embeds;
 	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
-		if (this->check(TokenKind::FN))
+		std::optional<Token> memberVis;
+		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
 		{
-			methods.push_back(this->parseFunction(std::nullopt, false, false, std::nullopt));
-			this->match(TokenKind::SEMI);
+			memberVis = this->consume();
+		}
+
+		if (this->check(TokenKind::EMBED))
+		{
+			this->consume(); // EMBED
+			Token embedTy = this->expect(TokenKind::IDENTIFIER, "Expected type name after 'embed'");
+			EmbedDecl emb;
+			emb.typeName = embedTy.getWord();
+			emb.hasVisibility = memberVis.has_value();
+			emb.isPublic = !memberVis.has_value() || memberVis->getKind() == TokenKind::PUBLIC;
+			emb.fieldInsertIndex = fields.size();
+
+			if (this->match(TokenKind::AS))
+			{
+				this->expect(TokenKind::LBRACE, "Expected '{' after 'as' in embed");
+				if (!this->check(TokenKind::RBRACE))
+				{
+					do {
+						Token oldTok = this->expect(TokenKind::IDENTIFIER, "Expected embedded member name");
+						this->expect(TokenKind::RETURN_TYPE, "Expected '->' in embed rename");
+						EmbedRename r;
+						r.originalName = oldTok.getWord();
+						if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
+						{
+							Token rv = this->consume();
+							r.hasVisibility = true;
+							r.isPublic = rv.getKind() == TokenKind::PUBLIC;
+						}
+						Token newTok = this->expect(TokenKind::IDENTIFIER, "Expected new member name in embed rename");
+						r.newName = newTok.getWord();
+						emb.renames.push_back(std::move(r));
+					} while (this->match(TokenKind::COMMA));
+				}
+				this->expect(TokenKind::RBRACE, "Expected '}' after embed rename list");
+			}
+			this->expect(TokenKind::SEMI, "Expected ';' after embed");
+			embeds.push_back(std::move(emb));
 			continue;
 		}
-		if ((this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE)) &&
-			this->peekAt(1).getKind() == TokenKind::FN)
+
+		bool isMutMethod = false;
+		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
 		{
-			std::optional<Token> mvis = this->consume();
-			methods.push_back(this->parseFunction(mvis, false, false, std::nullopt));
+			this->consume();
+			isMutMethod = true;
+		}
+
+		if (this->check(TokenKind::FN))
+		{
+			methods.push_back(this->parseFunction(memberVis, false, false, std::nullopt, isMutMethod, true, false));
 			this->match(TokenKind::SEMI);
 			continue;
 		}
@@ -402,11 +467,114 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 		}
 
 		this->expect(TokenKind::SEMI, "Expected ';' after struct field");
-		fields.emplace_back(pnameTok.getWord(), std::move(ptype), isRef, isMut, std::move(defaultVal));
+		bool fieldPublic = !memberVis.has_value() || memberVis->getKind() == TokenKind::PUBLIC;
+		fields.emplace_back(pnameTok.getWord(), std::move(ptype), isRef, isMut, std::move(defaultVal), fieldPublic);
 	}
 	this->expect(TokenKind::RBRACE, "Expected '}' at end of structure body");
 
-	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, isExport, std::move(typeParams), std::move(methods));
+	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, isExport,
+		std::move(typeParams), std::move(methods), std::move(conformsTo), std::move(embeds));
+}
+
+ExprPtr Parser::parseTypeDecl(std::optional<Token> visib)
+{
+	this->consume(); // TYPE
+	bool isPublic = visib.has_value() && visib->getKind() == TokenKind::PUBLIC;
+	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as type name");
+	this->expect(TokenKind::LBRACE, "Expected '{' for opening type body");
+
+	std::vector<StructureField> fields;
+	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
+	{
+		bool fieldPublic = true;
+		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
+			fieldPublic = this->consume().getKind() == TokenKind::PUBLIC;
+
+		TypeDesc ptype = this->parseTypeDesc(true);
+		bool isRef = ptype.isReference;
+		bool isMut = ptype.isMutable;
+		Token pnameTok = this->expect(TokenKind::IDENTIFIER, "Expected field name in type");
+		std::optional<ExprPtr> defaultVal = std::nullopt;
+		if (this->match(TokenKind::ASSIGN))
+			defaultVal = this->parseExpression();
+		this->expect(TokenKind::SEMI, "Expected ';' after type field");
+		fields.emplace_back(pnameTok.getWord(), std::move(ptype), isRef, isMut, std::move(defaultVal), fieldPublic);
+	}
+	this->expect(TokenKind::RBRACE, "Expected '}' at end of type body");
+	this->match(TokenKind::SEMI);
+	return makeNode<TypeDeclExpr>(nameTok, std::move(nameTok.getWord()), std::move(fields), isPublic);
+}
+
+ExprPtr Parser::parseTrait(std::optional<Token> visib)
+{
+	this->consume(); // TRAIT
+	bool isPublic = visib.has_value() && visib->getKind() == TokenKind::PUBLIC;
+	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as trait name");
+	this->expect(TokenKind::LBRACE, "Expected '{' for opening trait body");
+
+	std::vector<ExprPtr> methods;
+	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
+	{
+		std::optional<Token> mvis;
+		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
+			mvis = this->consume();
+		bool isMutMethod = false;
+		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
+		{
+			this->consume();
+			isMutMethod = true;
+		}
+		if (!this->check(TokenKind::FN))
+		{
+			std::string error = this->generateError(this->peek().getKind(), "Expected 'fn' in trait body");
+			this->failed = true;
+			printParseError(error);
+			throw std::runtime_error(error);
+		}
+		methods.push_back(this->parseFunction(mvis, false, false, std::nullopt, isMutMethod, true, true));
+		this->match(TokenKind::SEMI);
+	}
+	this->expect(TokenKind::RBRACE, "Expected '}' at end of trait body");
+	this->match(TokenKind::SEMI);
+	return makeNode<TraitDeclExpr>(nameTok, std::move(nameTok.getWord()), std::move(methods), isPublic);
+}
+
+ExprPtr Parser::parseImpl()
+{
+	Token implTok = this->expect(TokenKind::IMPL, "Expected 'impl'");
+	Token targetTok = this->expect(TokenKind::IDENTIFIER, "Expected type name after 'impl'");
+	this->expect(TokenKind::COLON, "Expected ':' between type and trait in impl");
+	Token traitTok = this->expect(TokenKind::IDENTIFIER, "Expected trait name in impl");
+	this->expect(TokenKind::LBRACE, "Expected '{' for opening impl body");
+
+	std::vector<ExprPtr> methods;
+	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
+	{
+		std::optional<Token> mvis;
+		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
+			mvis = this->consume();
+		bool isMutMethod = false;
+		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
+		{
+			this->consume();
+			isMutMethod = true;
+		}
+		if (!this->check(TokenKind::FN))
+		{
+			std::string error = this->generateError(this->peek().getKind(), "Expected 'fn' in impl body");
+			this->failed = true;
+			printParseError(error);
+			throw std::runtime_error(error);
+		}
+		methods.push_back(this->parseFunction(mvis, false, false, std::nullopt, isMutMethod, true, false));
+		this->match(TokenKind::SEMI);
+	}
+	this->expect(TokenKind::RBRACE, "Expected '}' at end of impl body");
+	this->match(TokenKind::SEMI);
+	auto node = std::make_unique<ImplDeclExpr>(targetTok.getWord(), traitTok.getWord(), std::move(methods));
+	node->line = implTok.getLine();
+	node->col = implTok.getColumn();
+	return node;
 }
 
 //-------------------//
@@ -732,6 +900,10 @@ bool Parser::parseIsVarDecl()
 {
 	size_t index = 0;
 
+	if (this->peekAt(index).getKind() == TokenKind::CONST) {
+		index++;
+	}
+
 	// 1. The "type" is an identifier (e.g., int, i32, str, Human)
 	if (this->peekAt(index).getKind() != TokenKind::IDENTIFIER) {
 		return false;
@@ -804,15 +976,14 @@ ExprPtr Parser::parseExtern()
 	throw std::runtime_error(error);
 }
 
-ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool isExport, std::optional<std::string> abi)
+ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool isExport, std::optional<std::string> abi,
+	bool isMut, bool isMethod, bool signatureOnly)
 {
 	this->consume(); // consume TokenKind::FN
 
-	bool isPublic = false;
-	if (visib.has_value() && visib->getKind() == TokenKind::PUBLIC)
-	{
-		isPublic = true;
-	}
+	bool isPublic = isMethod
+		? (!visib.has_value() || visib->getKind() == TokenKind::PUBLIC)
+		: (visib.has_value() && visib->getKind() == TokenKind::PUBLIC);
 
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as name");
 	std::string name = nameTok.getWord();
@@ -835,11 +1006,34 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 	{
 		do
 		{
+			// Bare receiver parameter: `fn Foo(self, ...)`.
+			if (this->check(TokenKind::IDENTIFIER) && this->peek().getWord() == "self" &&
+				(this->peekAt(1).getKind() == TokenKind::COMMA || this->peekAt(1).getKind() == TokenKind::RPAREN))
+			{
+				Token selfTok = this->consume();
+				TypeDesc selfType;
+				selfType.type = DataType::Custom;
+				selfType.customTypeName = "self";
+				params.emplace_back(selfTok.getWord(), std::move(selfType), false, false, std::nullopt);
+				continue;
+			}
+
 			TypeDesc ptype = this->parseTypeDesc(true);
-			bool isMut = ptype.isMutable;
-			bool isRef = ptype.isReference;
+			bool pMut = ptype.isMutable;
+			bool pRef = ptype.isReference;
 
 			Token pnameTok = this->expect(TokenKind::IDENTIFIER, "Expected name for the param");
+
+			if (pnameTok.getWord() == "self")
+			{
+				std::string error = this->generateError(
+					pnameTok.getKind(),
+					"Do not write a typed 'self' parameter. Write 'mut fn' for a mutable method or 'fn' for a read-only method"
+				);
+				this->failed = true;
+				printParseError(error);
+				throw std::runtime_error(error);
+			}
 
 			std::optional<ExprPtr> defaultVal = std::nullopt;
 			if (this->match(TokenKind::ASSIGN))
@@ -847,7 +1041,7 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 				defaultVal = this->parseExpression();
 			}
 
-			params.emplace_back(pnameTok.getWord(), std::move(ptype), isMut, isRef, std::move(defaultVal));
+			params.emplace_back(pnameTok.getWord(), std::move(ptype), pMut, pRef, std::move(defaultVal));
 		}
 		while (this->match(TokenKind::COMMA));
 	}
@@ -863,7 +1057,12 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 	}
 
 	ExprPtr body = nullptr;
-	if (!isExtern)
+	if (signatureOnly)
+	{
+		if (this->check(TokenKind::LBRACE))
+			body = this->parseBlock();
+	}
+	else if (!isExtern)
 	{
 		body = this->parseBlock();
 	}
@@ -879,7 +1078,8 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 			isExtern,
 			isExport,
 			std::move(abi),
-			std::move(typeParams)
+			std::move(typeParams),
+			isMut
 			);
 }
 
@@ -1110,6 +1310,7 @@ ExprPtr Parser::parseReturn()
 ExprPtr Parser::parseVarDecl()
 {
 	Token startTok = this->peek();
+	bool isConst = this->match(TokenKind::CONST);
 	TypeDesc desc = this->parseTypeDesc(true);
 
 	// Parse Variable Name Identifier (e.g. t, x, my_var)
@@ -1122,7 +1323,7 @@ ExprPtr Parser::parseVarDecl()
 		initExpr = this->parseExpression();
 	}
 
-	return makeNode<VarDeclExpr>(startTok, nameTok, std::move(desc), std::move(initExpr));
+	return makeNode<VarDeclExpr>(startTok, nameTok, std::move(desc), std::move(initExpr), isConst);
 }
 
 ExprPtr Parser::parseBorrow()

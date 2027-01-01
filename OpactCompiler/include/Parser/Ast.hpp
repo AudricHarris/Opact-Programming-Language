@@ -8,6 +8,7 @@
 #include "Parser/Ast/Operators.hpp"
 #include "Parser/Ast/Call.hpp"
 #include "Parser/Ast/Struct.hpp"
+#include "Parser/Ast/Contracts.hpp"
 #include "Parser/Ast/Enum.hpp"
 #include "Parser/Ast/ControlFlow.hpp"
 #include "Parser/Ast/Array.hpp"

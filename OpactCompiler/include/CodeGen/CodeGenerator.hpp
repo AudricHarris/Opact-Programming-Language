@@ -101,6 +101,9 @@ public:
 	void visit(ReturnExpr& node) override;
 	void visit(FunctionDeclExpr& node) override;
 	void visit(StructDeclExpr& node) override;
+	void visit(TypeDeclExpr&) override {}
+	void visit(TraitDeclExpr&) override {}
+	void visit(ImplDeclExpr&) override {}
 	void visit(StructCreateExpr&) override;
 	void visit(MemberAccessExpr&) override;
 	void visit(CallExpr& node) override;

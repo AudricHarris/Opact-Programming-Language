@@ -10,6 +10,7 @@ struct StructField {
 	std::string name;
 	std::shared_ptr<Type> type;
 	size_t offset;
+	bool isPublic = true;
 };
 
 class StructType : public Type {
@@ -27,9 +28,9 @@ class StructType : public Type {
 			genericArgs_ = std::move(args);
 		}
 
-		void addField(const std::string& fieldName, std::shared_ptr<Type> type, size_t offset) {
-			fields_[fieldName] = {fieldName, type, offset};
-			orderedFields_.push_back({fieldName, type, offset}); // Track order for positional checks
+		void addField(const std::string& fieldName, std::shared_ptr<Type> type, size_t offset, bool isPublic = true) {
+			fields_[fieldName] = {fieldName, type, offset, isPublic};
+			orderedFields_.push_back({fieldName, type, offset, isPublic}); // Track order for positional checks
 		}
 
 		const StructField* getField(const std::string& fieldName) const {

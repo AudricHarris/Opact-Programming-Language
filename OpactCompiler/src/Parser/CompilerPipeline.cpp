@@ -17,6 +17,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <thread>
 #include <utility>
 
@@ -217,14 +218,199 @@ Module CompilerPipeline::parseSingleFile(const std::string& path) {
 	return Module{ path, std::move(imports), std::move(file) };
 }
 
+namespace {
+
+void rewriteSelfMembers(Expression* e, const std::unordered_map<std::string, std::string>& names) {
+	if (!e) return;
+	if (auto* n = dynamic_cast<MemberAccessExpr*>(e)) {
+		if (auto* id = dynamic_cast<IdentifierExpr*>(n->object.get());
+			id && (id->name == "self" || id->name == "this")) {
+			auto it = names.find(n->memberName);
+			if (it != names.end()) n->memberName = it->second;
+		}
+		rewriteSelfMembers(n->object.get(), names);
+	} else if (auto* n = dynamic_cast<Block*>(e)) {
+		for (auto& x : n->expressions) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<BinaryExpr*>(e)) {
+		rewriteSelfMembers(n->left.get(), names);
+		rewriteSelfMembers(n->right.get(), names);
+	} else if (auto* n = dynamic_cast<UnaryExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<PostfixExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<BorrowExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<CallExpr*>(e)) {
+		rewriteSelfMembers(n->callee.get(), names);
+		for (auto& x : n->arguments) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<GenericCallExpr*>(e)) {
+		rewriteSelfMembers(n->callee.get(), names);
+		for (auto& x : n->arguments) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<StructCreateExpr*>(e)) {
+		rewriteSelfMembers(n->structObj.get(), names);
+		for (auto& x : n->arguments) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<CastExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<AssignExpr*>(e)) {
+		rewriteSelfMembers(n->target.get(), names);
+		rewriteSelfMembers(n->value.get(), names);
+	} else if (auto* n = dynamic_cast<VarDeclExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<IfExpr*>(e)) {
+		rewriteSelfMembers(n->condition.get(), names);
+		rewriteSelfMembers(n->ifBranch.get(), names);
+		if (n->elseBranch && *n->elseBranch) rewriteSelfMembers(n->elseBranch->get(), names);
+	} else if (auto* n = dynamic_cast<WhileExpr*>(e)) {
+		rewriteSelfMembers(n->condition.get(), names);
+		rewriteSelfMembers(n->loopBranch.get(), names);
+	} else if (auto* n = dynamic_cast<ForExpr*>(e)) {
+		rewriteSelfMembers(n->itemDecl.get(), names);
+		rewriteSelfMembers(n->iterable.get(), names);
+		rewriteSelfMembers(n->body.get(), names);
+	} else if (auto* n = dynamic_cast<LoopExpr*>(e)) {
+		rewriteSelfMembers(n->loopBranch.get(), names);
+	} else if (auto* n = dynamic_cast<ArrayIndexExpr*>(e)) {
+		rewriteSelfMembers(n->array.get(), names);
+		for (auto& x : n->indices) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<ArrayLiteralExpr*>(e)) {
+		for (auto& x : n->elements) rewriteSelfMembers(x.get(), names);
+	} else if (auto* n = dynamic_cast<ArrayAllocExpr*>(e)) {
+		if (n->initExpr && *n->initExpr) rewriteSelfMembers(n->initExpr->get(), names);
+	} else if (auto* n = dynamic_cast<YieldExpr*>(e)) {
+		rewriteSelfMembers(n->expr.get(), names);
+	} else if (auto* n = dynamic_cast<BreakExpr*>(e)) {
+		if (n->value && *n->value) rewriteSelfMembers(n->value->get(), names);
+	} else if (auto* n = dynamic_cast<ReturnExpr*>(e)) {
+		if (n->value && *n->value) rewriteSelfMembers(n->value->get(), names);
+	} else if (auto* n = dynamic_cast<MatchExpr*>(e)) {
+		rewriteSelfMembers(n->scrutinee.get(), names);
+		for (auto& arm : n->arms) {
+			if (arm.guard && *arm.guard) rewriteSelfMembers(arm.guard->get(), names);
+			rewriteSelfMembers(arm.body.get(), names);
+		}
+	} else if (auto* n = dynamic_cast<SwitchExpr*>(e)) {
+		rewriteSelfMembers(n->value.get(), names);
+		for (auto& c : n->cases) {
+			for (auto& l : c.labels) rewriteSelfMembers(l.get(), names);
+			rewriteSelfMembers(c.body.get(), names);
+		}
+	} else if (auto* n = dynamic_cast<FunctionDeclExpr*>(e)) {
+		rewriteSelfMembers(n->body.get(), names);
+	}
+}
+
+void normalizeModules(std::unordered_map<std::string, Module>& modules) {
+	std::unordered_map<std::string, StructDeclExpr*> structs;
+	std::vector<ImplDeclExpr*> impls;
+
+	for (auto& [path, mod] : modules) {
+		auto* block = dynamic_cast<Block*>(mod.astRoot.get());
+		if (!block) continue;
+		for (auto& e : block->expressions) {
+			if (auto* s = dynamic_cast<StructDeclExpr*>(e.get())) structs[s->name] = s;
+			else if (auto* im = dynamic_cast<ImplDeclExpr*>(e.get())) impls.push_back(im);
+		}
+	}
+
+	std::unordered_set<std::string> visiting;
+	std::function<void(StructDeclExpr&)> expand = [&](StructDeclExpr& s) {
+		if (s.embeds.empty()) return;
+		if (!visiting.insert(s.name).second) return;
+		size_t insertedFields = 0;
+		for (size_t i = 0; i < s.embeds.size(); ) {
+			EmbedDecl emb = std::move(s.embeds[i]);
+			auto it = structs.find(emb.typeName);
+			if (it == structs.end() || it->second == &s) { ++i; continue; }
+			StructDeclExpr& target = *it->second;
+			expand(target);
+
+			std::unordered_map<std::string, std::string> renameMap;
+			std::unordered_map<std::string, bool> renamePublic;
+			std::unordered_set<std::string> renameHasVis;
+			for (const auto& r : emb.renames) {
+				if (!r.newName.empty()) renameMap[r.originalName] = r.newName;
+				if (r.hasVisibility) {
+					renameHasVis.insert(r.originalName);
+					renamePublic[r.originalName] = r.isPublic;
+				}
+			}
+			auto visibilityFor = [&](const std::string& original, bool originalPublic) {
+				if (renameHasVis.count(original)) return renamePublic[original];
+				if (emb.hasVisibility) return emb.isPublic;
+				return originalPublic;
+			};
+
+			std::vector<StructureField> embeddedFields;
+			for (const auto& f : target.attributes) {
+				StructureField nf = f.clone();
+				auto rit = renameMap.find(f.name);
+				if (rit != renameMap.end()) nf.name = rit->second;
+				nf.isPublic = visibilityFor(f.name, f.isPublic);
+				embeddedFields.push_back(std::move(nf));
+			}
+			size_t insertAt = emb.fieldInsertIndex + insertedFields;
+		if (insertAt > s.attributes.size()) insertAt = s.attributes.size();
+		insertedFields += embeddedFields.size();
+		s.attributes.insert(s.attributes.begin() + static_cast<std::ptrdiff_t>(insertAt),
+			std::make_move_iterator(embeddedFields.begin()),
+			std::make_move_iterator(embeddedFields.end()));
+			for (const auto& m : target.methods) {
+				auto* mf = dynamic_cast<FunctionDeclExpr*>(m.get());
+				if (!mf) continue;
+				auto clone = m->clone();
+				auto* nf = static_cast<FunctionDeclExpr*>(clone.get());
+				auto rit = renameMap.find(mf->name);
+				if (rit != renameMap.end()) nf->name = rit->second;
+				nf->isPublic = visibilityFor(mf->name, mf->isPublic);
+				rewriteSelfMembers(nf->body.get(), renameMap);
+				s.methods.push_back(std::move(clone));
+			}
+			s.embeds.erase(s.embeds.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+		visiting.erase(s.name);
+	};
+	for (auto& [name, s] : structs) expand(*s);
+
+	// `Vec3 scale = {1, 1, 1};` becomes a structure literal for the field type.
+	for (auto& [name, s] : structs) {
+		for (auto& f : s->attributes) {
+			if (!f.defaultVal || !*f.defaultVal) continue;
+			if (f.type.type != DataType::Custom || f.type.isReference || !f.type.dim.empty()) continue;
+			auto* arr = dynamic_cast<ArrayLiteralExpr*>(f.defaultVal->get());
+			if (!arr || !structs.count(f.type.customTypeName)) continue;
+			auto id = std::make_unique<IdentifierExpr>(f.type.customTypeName);
+			auto sc = std::make_unique<StructCreateExpr>(std::move(id), std::move(arr->elements));
+			sc->line = (*f.defaultVal)->line;
+			sc->col = (*f.defaultVal)->col;
+			f.defaultVal = std::move(sc);
+		}
+	}
+
+	// `impl Player : Updatable { ... }` adds its methods to Player.
+	for (auto* im : impls) {
+		auto it = structs.find(im->targetName);
+		if (it == structs.end()) continue;
+		for (auto& m : im->methods) {
+			if (m) it->second->methods.push_back(m->clone());
+		}
+	}
+}
+
+} // namespace
+
 void CompilerPipeline::runTypeCheckingPass() {
 	struct Built { std::string llPath; bool hasMain = false; };
 	std::unordered_map<std::string, Built> built;
 
-	// 1) Type check + generate one .ll file per module.
+	normalizeModules(parsedModules);
+
+	// 1a) Type check every module first. This can complete structure
+	// literals with default field values before any code generation runs.
+	std::unordered_map<std::string, bool> typeOk;
 	for (auto& [path, module] : parsedModules) {
 		if (!module.astRoot) {
 			this->failed_.store(true);
+			typeOk[path] = false;
 			continue;
 		}
 
@@ -234,8 +420,15 @@ void CompilerPipeline::runTypeCheckingPass() {
 		if (!t.correctCode) {
 			t.ShowErrorCount();
 			this->failed_.store(true);
+			typeOk[path] = false;
 			continue;
 		}
+		typeOk[path] = true;
+	}
+
+	// 1b) Generate one .ll file per module.
+	for (auto& [path, module] : parsedModules) {
+		if (!module.astRoot || !typeOk[path]) continue;
 
 		llvm::LLVMContext llvmContext;
 		CodeGenerator codegen(path, llvmContext);

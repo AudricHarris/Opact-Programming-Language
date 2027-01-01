@@ -42,6 +42,9 @@ public:
 	void visit(LoopExpr& node) override;
 	void visit(FunctionDeclExpr& node) override;
 	void visit(StructDeclExpr& node) override;
+	void visit(TypeDeclExpr& node) override;
+	void visit(TraitDeclExpr& node) override;
+	void visit(ImplDeclExpr& node) override;
 	void visit(StructCreateExpr& node) override;
 	void visit(MemberAccessExpr& node) override;
 	void visit(CallExpr& node) override;
@@ -101,8 +104,16 @@ private:
 
 	// Methods declared inside struct bodies: struct type name -> method name -> function name.
 	std::unordered_map<std::string, std::unordered_map<std::string, std::string>> methodNames_;
+	std::unordered_map<std::string, std::unordered_map<std::string, bool>> methodMut_;
+	std::unordered_map<std::string, std::unordered_map<std::string, bool>> methodPublic_;
 	std::unordered_map<std::string, std::vector<FunctionDeclExpr*>> unvisitedMethods_;
 	std::vector<ExprPtr> methodFunctionStorage_;
+	std::string currentStructName_;
+
+	// Names needed for contracts, traits and default field values.
+	std::unordered_map<std::string, const StructDeclExpr*> structDecls_;
+	std::unordered_map<std::string, const TypeDeclExpr*> typeDecls_;
+	std::unordered_map<std::string, const TraitDeclExpr*> traits_;
 
 	std::shared_ptr<Type> typeOf(Expression& node);
 	std::shared_ptr<Type> fromDesc(const TypeDesc& desc);
@@ -141,6 +152,9 @@ private:
 	void declareStructMethods(const std::string& structName, const StructDeclExpr& decl,
 	                          const std::vector<TypeDesc>& args, bool queueBody = true);
 	void checkPendingMethods(const std::string& structName);
+	void checkStructConformance(const StructDeclExpr& decl);
+	void checkTraitImpl(const ImplDeclExpr& node);
+	bool isConstRoot(Expression& e);
 	bool inferTypeArgs(const FunctionDeclExpr& tmpl,
 	                   const std::vector<std::shared_ptr<Type>>& argTypes,
 	                   std::vector<TypeDesc>& out, std::string& missingParam);

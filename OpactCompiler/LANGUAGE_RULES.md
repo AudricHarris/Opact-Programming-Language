@@ -68,19 +68,19 @@ Rules:
 - `switch (x) { case 1: ... }` is legacy syntax. The parser lowers it to
   `match`, so the AST has one pattern node.
 
-## 4. Methods
+## 4. Methods, `self` and `mut`
 
-Methods are declared inside the struct body. They use `this` to reach the
-receiver. `this` is a mutable reference to the struct.
+Methods are declared inside the struct body. They use `self` to reach the
+receiver.
 
 ```
 struct Counter {
     i32 value;
-    fn Increment() {
-        this.value = this.value + 1;
+    mut fn Increment() {
+        self.value = self.value + 1;
     }
     fn Get() -> i32 {
-        return this.value;
+        return self.value;
     }
 }
 
@@ -90,17 +90,116 @@ Println("{c.Get()}");
 ```
 
 Rules:
-- A method takes `this` automatically. Do not write `this` in the parameter list.
+- `fn` methods read `self`. They cannot change fields of `self`.
+- `mut fn` methods can change fields of `self`.
+- Write `self` in a parameter list only to be explicit: `mut fn Set(self, i32 v)`.
+  Otherwise `self` is added automatically. The old name `this` still works.
+- A `const` variable can call only non-`mut` methods. A `&Type` reference
+  also can call only non-`mut` methods.
 - Call syntax is `value.Method(args)`. The dot has one job: member access.
 - Methods on generic structs use the struct type parameters:
   ```
   struct Box<T> {
       T value;
-      fn Get() -> T { return this.value; }
+      fn Get() -> T { return self.value; }
   }
   ```
 - The compiler mangles the method to `StructName$MethodName` (and
   `StructName$TypeKey$MethodName` for generic structs).
+
+## 4b. Visibility
+
+Fields and methods can use `public` or `private`. They are public by default.
+A private field or method can be used only inside methods of its own struct.
+
+```
+struct Box {
+    private i32 hidden;
+    public i32 shown;
+}
+```
+
+Note: expressions inside `Println("{...}")` format strings are not type
+checked yet. Visibility and const rules do not apply inside them.
+
+## 4c. Default field values and struct literals
+
+A field can have a default value. Trailing fields can be omitted in a
+structure literal.
+
+```
+struct Health {
+    f32 value = 100.0;
+    f32 max = 100.0;
+}
+Health h = Health{}; // value = 100.0, max = 100.0
+```
+
+For a struct-typed field, `{ ... }` is a struct literal for that field type:
+`Vec3 scale = {1.0, 1.0, 1.0};`.
+
+## 4d. `type` contracts
+
+`type Name { fields }` declares required fields. `struct Name : TypeName`
+checks that the struct has those fields with the same types.
+
+```
+type Object {
+    Vec3 position;
+    Vec3 rotation;
+}
+struct Player : Object { ... }
+```
+
+## 4e. Traits and `impl`
+
+`trait` declares method signatures. `impl Type : Trait { ... }` adds the
+methods to the type and checks them against the trait.
+
+```
+trait Updatable {
+    mut fn Update(f32 dt);
+}
+impl Player : Updatable {
+    mut fn Update(f32 dt) { self.position.x += self.speed * dt; }
+}
+```
+
+Rules:
+- A `mut fn` signature means the method has a mutable `self`.
+- Do not write a typed `self` parameter such as `&mut Self self`. Use
+  `mut fn` for a mutable method and `fn` for a read-only method.
+- The `mut` state of the trait method and the impl method must match.
+- Parameter types and the return type must match, with `Self` replaced by the
+  type name.
+
+## 4f. `embed`
+
+`embed X;` copies the fields and methods of struct `X` into this struct.
+Structure literals read the copied fields at the point of the `embed`
+declaration.
+
+```
+struct Player {
+    private embed Transform;
+    private embed Xp as { val -> public xpValue };
+}
+```
+
+Rules:
+- `public` or `private` before `embed` sets the visibility of all copied
+  members. Without it, each member keeps its own visibility.
+- `as { old -> [public|private] new }` renames a field or method and can
+  override its visibility.
+- `self.old` in copied methods is rewritten to `self.new`.
+
+## 4g. Other keywords
+
+- `class` is an alias for `struct`. It has the same rules and no extra rules.
+- `const` on a local variable makes it read-only. Syntax:
+  `const Type name = value;`.
+- `type`, `trait`, `impl`, `embed` and `class` are keywords now. Do not use
+  them as names.
 
 ## 5. Generic calls and inference
 

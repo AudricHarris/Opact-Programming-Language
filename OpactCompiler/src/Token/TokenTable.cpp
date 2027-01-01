@@ -42,6 +42,16 @@ std::string Token::toString() const {
 			return "BREAK  ";
 		case TokenKind::STRUCT:
 			return "STRUCT  ";
+		case TokenKind::CLASS:
+			return "CLASS  ";
+		case TokenKind::TYPE:
+			return "TYPE  ";
+		case TokenKind::TRAIT:
+			return "TRAIT  ";
+		case TokenKind::IMPL:
+			return "IMPL  ";
+		case TokenKind::EMBED:
+			return "EMBED  ";
 		case TokenKind::ENUM:
 			return "ENUM  ";
 		case TokenKind::MATCH:

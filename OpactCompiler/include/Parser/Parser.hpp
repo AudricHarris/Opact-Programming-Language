@@ -59,6 +59,9 @@ public:
 	ExprPtr parseTopLevel();
 	ExprPtr parseImport();
 	ExprPtr parseStruct(std::optional<Token> visib, bool isExport = false);
+	ExprPtr parseTypeDecl(std::optional<Token> visib);
+	ExprPtr parseTrait(std::optional<Token> visib);
+	ExprPtr parseImpl();
 	ExprPtr parseEnum(std::optional<Token> visib, bool isExport = false);
 	ExprPtr parseSwitch();
 	ExprPtr parseMatch();
@@ -67,7 +70,10 @@ public:
 		std::optional<Token> visib,
 		bool isExtern = false,
 		bool isExport = false,
-		std::optional<std::string> abi = std::nullopt
+		std::optional<std::string> abi = std::nullopt,
+		bool isMut = false,
+		bool isMethod = false,
+		bool signatureOnly = false
 	);
 	ExprPtr parseBlock();
 	ExprPtr parseExpression();

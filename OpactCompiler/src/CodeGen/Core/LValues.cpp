@@ -175,6 +175,13 @@ bool CodeGenerator::emitFieldAddr(MemberAccessExpr& ma, llvm::Value*& addr, llvm
 			structTy = var->structType ? var->structType : llvm::dyn_cast<llvm::StructType>(var->type);
 		}
 	}
+	else if (auto* oma = dynamic_cast<MemberAccessExpr*>(ma.object.get())) {
+		llvm::Value* innerAddr = nullptr;
+		llvm::Type* innerTy = nullptr;
+		if (!emitFieldAddr(*oma, innerAddr, innerTy)) return false;
+		objPtr = innerAddr;
+		structTy = llvm::dyn_cast<llvm::StructType>(innerTy);
+	}
 	else if (auto* aie = dynamic_cast<ArrayIndexExpr*>(ma.object.get())) {
 		objPtr = emitLValue(aie);
 

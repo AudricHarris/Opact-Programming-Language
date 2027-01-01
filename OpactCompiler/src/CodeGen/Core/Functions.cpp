@@ -116,19 +116,23 @@ void CodeGenerator::ensureStructMethod(const std::string& structName, const std:
 	}
 
 	emittedMethods_.insert(fnName);
+	const bool mutSelf = method->hasMutableSelf();
 	auto clone = method->clone();
 	auto* fn = static_cast<FunctionDeclExpr*>(clone.get());
 	fn->name = fnName;
 	if (!decl->typeParams.empty())
 		substituteExprTypeParams(fn, decl->typeParams, tit->second.args);
 
-	TypeDesc thisType;
-	thisType.type = DataType::Custom;
-	thisType.customTypeName = decl->name;
-	thisType.genericArgs = tit->second.args;
-	thisType.isReference = true;
-	thisType.isMutable = true;
-	fn->params.insert(fn->params.begin(), Parameter("this", thisType, true, true, std::nullopt));
+	if (!fn->params.empty() && fn->params[0].name == "self") {
+		fn->params.erase(fn->params.begin());
+	}
+	TypeDesc selfType;
+	selfType.type = DataType::Custom;
+	selfType.customTypeName = decl->name;
+	selfType.genericArgs = tit->second.args;
+	selfType.isReference = true;
+	selfType.isMutable = mutSelf;
+	fn->params.insert(fn->params.begin(), Parameter("self", selfType, mutSelf, true, std::nullopt));
 
 	methodFunctionStorage_.push_back(std::move(clone));
 	visit(*fn);

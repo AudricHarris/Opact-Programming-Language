@@ -79,6 +79,7 @@ void CodeGenerator::visit(FunctionDeclExpr& node) {
 
 		bool paramUnsigned = !paramDesc.type.isReference && paramDesc.type.isUnsignedInteger();
 		scopes.back()[pname] = { slot, arg.getType(), st, pointee, paramUnsigned };
+		if (pname == "self") scopes.back()["this"] = scopes.back()[pname];
 	}
 
 	emit(node.body.get());

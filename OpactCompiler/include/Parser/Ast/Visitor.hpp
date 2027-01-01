@@ -27,6 +27,9 @@ struct ASTVisitor {
 	virtual void visit(GenericCallExpr& node) = 0;
 	virtual void visit(StructCreateExpr& node) = 0;
 	virtual void visit(StructDeclExpr& node) = 0;
+	virtual void visit(TypeDeclExpr& node) = 0;
+	virtual void visit(TraitDeclExpr& node) = 0;
+	virtual void visit(ImplDeclExpr& node) = 0;
 	virtual void visit(CastExpr& node) = 0;
 	virtual void visit(AssignExpr& node) = 0;
 	virtual void visit(VarDeclExpr& node) = 0;

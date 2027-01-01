@@ -354,7 +354,7 @@ std::shared_ptr<StructType> TypeChecker::instantiateStruct(const std::string& na
 	for (const auto& attr : tmpl.attributes) {
 		TypeDesc sub = substituteTypeDescParams(attr.type, tmpl.typeParams, args);
 		auto fieldType = fromDesc(sub);
-		structure->addField(attr.name, fieldType, offset);
+		structure->addField(attr.name, fieldType, offset, attr.isPublic);
 		if (sub.isUnsignedInteger()) unsignedFields_[mangled].insert(attr.name);
 		offset += fieldType->getSize();
 	}
@@ -721,6 +721,7 @@ bool TypeChecker::isWritable(Expression& e) {
 	if (auto* id = dynamic_cast<IdentifierExpr*>(&e)) {
 		auto sym = scopeManager.lookup(id->name);
 		if (!sym) return true;
+		if (auto* vs = dynamic_cast<VarSymbol*>(sym.get()); vs && vs->isConst()) return false;
 		auto ty = sym->getType();
 		if (isRefType(ty)) return static_cast<const ReferenceType*>(ty.get())->isMutable();
 		return true;
@@ -770,7 +771,7 @@ std::shared_ptr<StructType> TypeChecker::buildStructureType(const StructDeclExpr
 
 		size_t fieldOffset = currentOffset;
 
-		structure->addField(att.name, fieldType, fieldOffset);
+		structure->addField(att.name, fieldType, fieldOffset, att.isPublic);
 		if (isUnsignedDesc(att.type)) unsignedFields_[structures.name].insert(att.name);
 
 		currentOffset += fieldType->getSize();
@@ -803,6 +804,7 @@ void TypeChecker::declareStructures(const StructDeclExpr& structures) {
 		reportError(structures.line, structures.col, "Redeclaration of structure: " + structures.name);
 	}
 	declaredStructures_.insert(&structures);
+	structDecls_[structures.name] = &structures;
 	if (!structures.methods.empty()) {
 		declareStructMethods(structures.name, structures, {});
 	}
@@ -823,6 +825,10 @@ void TypeChecker::initialize(const ExprPtr& m) {
 			this->declareStructures(*structObj);
 		} else if (auto* enumObj = dynamic_cast<EnumDeclExpr*>(node)) {
 			this->declareEnum(*enumObj);
+		} else if (auto* typeObj = dynamic_cast<TypeDeclExpr*>(node)) {
+			this->typeDecls_[typeObj->name] = typeObj;
+		} else if (auto* traitObj = dynamic_cast<TraitDeclExpr*>(node)) {
+			this->traits_[traitObj->name] = traitObj;
 		}
 	};
 
@@ -887,6 +893,8 @@ void TypeChecker::visit(FunctionDeclExpr& node) {
 	}
 
 	scopeManager.enterScope();
+	bool hasSelfParam = false;
+	std::shared_ptr<Type> selfParamType;
 	for (const auto& p : node.params) {
 		auto sym = std::make_shared<VarSymbol>(p.name, fromDesc(p.type), /*isInitialized=*/true);
 		localInfo_[sym.get()] = {};
@@ -894,6 +902,15 @@ void TypeChecker::visit(FunctionDeclExpr& node) {
 		if (!scopeManager.declare(p.name, sym)) {
 			reportError(node.line, node.col, "Duplicate parameter '" + p.name + "' in function " + node.name);
 		}
+		if (p.name == "self") {
+			hasSelfParam = true;
+			selfParamType = fromDesc(p.type);
+		}
+	}
+	if (hasSelfParam) {
+		auto alias = std::make_shared<VarSymbol>("this", selfParamType, /*isInitialized=*/true);
+		localInfo_[alias.get()] = {};
+		scopeManager.declare("this", alias);
 	}
 
 	auto prevReturn = currentReturnType;
@@ -912,26 +929,36 @@ void TypeChecker::declareStructMethods(const std::string& structName, const Stru
 		const std::vector<TypeDesc>& args, bool queueBody) {
 	if (methodNames_.count(structName)) return;
 	auto& table = methodNames_[structName];
+	auto& mutTable = methodMut_[structName];
+	auto& publicTable = methodPublic_[structName];
 	for (auto& mExpr : decl.methods) {
 		auto* m = dynamic_cast<FunctionDeclExpr*>(mExpr.get());
 		if (!m) continue;
 
+		const bool mutSelf = m->hasMutableSelf();
+		const bool isPublic = m->isPublic;
 		auto clone = m->clone();
 		auto* fn = static_cast<FunctionDeclExpr*>(clone.get());
 		const std::string methodName = fn->name;
 		fn->name = structName + "$" + methodName;
 		if (decl.isGeneric()) substituteExprTypeParams(fn, decl.typeParams, args);
 
-		TypeDesc thisType;
-		thisType.type = DataType::Custom;
-		thisType.customTypeName = decl.name;
-		thisType.genericArgs = args;
-		thisType.isReference = true;
-		thisType.isMutable = true;
-		fn->params.insert(fn->params.begin(), Parameter("this", thisType, true, true, std::nullopt));
+		// The receiver is `self`: it can be written explicitly or omitted.
+		if (!fn->params.empty() && fn->params[0].name == "self") {
+			fn->params.erase(fn->params.begin());
+		}
+		TypeDesc selfType;
+		selfType.type = DataType::Custom;
+		selfType.customTypeName = decl.name;
+		selfType.genericArgs = args;
+		selfType.isReference = true;
+		selfType.isMutable = mutSelf;
+		fn->params.insert(fn->params.begin(), Parameter("self", selfType, mutSelf, true, std::nullopt));
 
 		methodFunctionStorage_.push_back(std::move(clone));
 		table[methodName] = fn->name;
+		mutTable[methodName] = mutSelf;
+		publicTable[methodName] = isPublic;
 		declareFunction(*fn);
 		if (queueBody) unvisitedMethods_[structName].push_back(fn);
 	}
@@ -942,9 +969,12 @@ void TypeChecker::checkPendingMethods(const std::string& structName) {
 	if (it == unvisitedMethods_.end()) return;
 	auto pending = std::move(it->second);
 	unvisitedMethods_.erase(it);
+	auto prevStruct = currentStructName_;
+	currentStructName_ = structName;
 	for (auto* fn : pending) {
 		if (fn) visit(*fn);
 	}
+	currentStructName_ = prevStruct;
 }
 
 bool TypeChecker::inferTypeArgs(const FunctionDeclExpr& tmpl,
@@ -1016,6 +1046,11 @@ void TypeChecker::visit(StructDeclExpr& node) {
 	}
 	if (!declaredStructures_.count(&node)) declareStructures(node);
 	if (!node.methods.empty()) checkPendingMethods(node.name);
+	for (const auto& emb : node.embeds) {
+		reportError(node.line, node.col,
+			"Cannot embed unknown type '" + emb.typeName + "' in structure '" + node.name + "'");
+	}
+	checkStructConformance(node);
 
 	scopeManager.enterScope();
 	for (const auto& p : node.attributes) {
@@ -1027,6 +1062,138 @@ void TypeChecker::visit(StructDeclExpr& node) {
 
 	scopeManager.exitScope();
 	currentType = prim(BuiltinType::Void);
+}
+
+void TypeChecker::visit(TypeDeclExpr& /*node*/) {
+	currentType = prim(BuiltinType::Void);
+}
+
+void TypeChecker::visit(TraitDeclExpr& /*node*/) {
+	currentType = prim(BuiltinType::Void);
+}
+
+void TypeChecker::visit(ImplDeclExpr& node) {
+	checkTraitImpl(node);
+	currentType = prim(BuiltinType::Void);
+}
+
+static TypeDesc replaceSelfDesc(TypeDesc d, const std::string& selfName) {
+	if (d.type == DataType::Custom && d.genericArgs.empty() && d.customTypeName == "Self") {
+		d.customTypeName = selfName;
+	}
+	for (auto& ga : d.genericArgs) ga = replaceSelfDesc(ga, selfName);
+	return d;
+}
+
+void TypeChecker::checkStructConformance(const StructDeclExpr& decl) {
+	for (const auto& contractName : decl.conformsTo) {
+		auto it = typeDecls_.find(contractName);
+		if (it == typeDecls_.end() || !it->second) {
+			reportError(decl.line, decl.col,
+				"Unknown contract type '" + contractName + "' for structure '" + decl.name + "'");
+			continue;
+		}
+		for (const auto& req : it->second->fields) {
+			const StructureField* found = nullptr;
+			for (const auto& f : decl.attributes) {
+				if (f.name == req.name) { found = &f; break; }
+			}
+			if (!found) {
+				reportError(decl.line, decl.col,
+					"Structure '" + decl.name + "' does not satisfy contract '" + contractName +
+					"': missing field '" + req.name + "'");
+				continue;
+			}
+			if (typeDescKey(found->type) != typeDescKey(req.type)) {
+				reportError(decl.line, decl.col,
+					"Structure '" + decl.name + "' does not satisfy contract '" + contractName +
+					"': field '" + req.name + "' has type '" + typeDescKey(found->type) +
+					"' but contract expects '" + typeDescKey(req.type) + "'");
+			}
+		}
+	}
+}
+
+void TypeChecker::checkTraitImpl(const ImplDeclExpr& node) {
+	auto traitIt = traits_.find(node.traitName);
+	if (traitIt == traits_.end() || !traitIt->second) {
+		reportError(node.line, node.col, "Unknown trait '" + node.traitName + "'");
+		return;
+	}
+	if (!structDecls_.count(node.targetName)) {
+		reportError(node.line, node.col, "Unknown type '" + node.targetName + "' in impl");
+		return;
+	}
+
+	auto nonSelfParams = [](const FunctionDeclExpr& fn) {
+		std::vector<TypeDesc> out;
+		for (size_t i = 0; i < fn.params.size(); ++i) {
+			if (i == 0 && fn.params[i].name == "self") continue;
+			out.push_back(fn.params[i].type);
+		}
+		return out;
+	};
+
+	for (const auto& tmExpr : traitIt->second->methods) {
+		auto* tm = dynamic_cast<FunctionDeclExpr*>(tmExpr.get());
+		if (!tm) continue;
+
+		FunctionDeclExpr* im = nullptr;
+		for (const auto& m : node.methods) {
+			auto* f = dynamic_cast<FunctionDeclExpr*>(m.get());
+			if (f && f->name == tm->name) { im = f; break; }
+		}
+		if (!im) {
+			reportError(node.line, node.col,
+				"Type '" + node.targetName + "' does not implement method '" + tm->name +
+				"' of trait '" + node.traitName + "'");
+			continue;
+		}
+
+		if (tm->hasMutableSelf() != im->hasMutableSelf()) {
+			reportError(node.line, node.col,
+				"Method '" + tm->name + "' of type '" + node.targetName +
+				"' does not match the mutability of trait '" + node.traitName + "'");
+		}
+
+		auto traitParams = nonSelfParams(*tm);
+		auto implParams = nonSelfParams(*im);
+		if (traitParams.size() != implParams.size()) {
+			reportError(node.line, node.col,
+				"Method '" + tm->name + "' of type '" + node.targetName +
+				"' has the wrong number of parameters for trait '" + node.traitName + "'");
+			continue;
+		}
+		for (size_t i = 0; i < traitParams.size(); ++i) {
+			auto expected = replaceSelfDesc(traitParams[i], node.targetName);
+			if (typeDescKey(expected) != typeDescKey(implParams[i])) {
+				reportError(node.line, node.col,
+					"Parameter " + std::to_string(i + 1) + " of method '" + tm->name +
+					"' does not match trait '" + node.traitName + "'");
+			}
+		}
+		auto expectedRet = replaceSelfDesc(tm->returnType, node.targetName);
+		if (typeDescKey(expectedRet) != typeDescKey(im->returnType)) {
+			reportError(node.line, node.col,
+				"Return type of method '" + tm->name + "' does not match trait '" +
+				node.traitName + "'");
+		}
+	}
+}
+
+bool TypeChecker::isConstRoot(Expression& e) {
+	if (auto* id = dynamic_cast<IdentifierExpr*>(&e)) {
+		auto sym = scopeManager.lookup(id->name);
+		auto* vs = dynamic_cast<VarSymbol*>(sym.get());
+		return vs && vs->isConst();
+	}
+	if (auto* ma = dynamic_cast<MemberAccessExpr*>(&e)) {
+		return ma->object && isConstRoot(*ma->object);
+	}
+	if (auto* ai = dynamic_cast<ArrayIndexExpr*>(&e)) {
+		return ai->array && isConstRoot(*ai->array);
+	}
+	return false;
 }
 
 void TypeChecker::visit(StructCreateExpr& node)
@@ -1043,6 +1210,31 @@ void TypeChecker::visit(StructCreateExpr& node)
 
 	auto* strct = static_cast<StructType*>(structType.get());
 	const auto& fields = strct->getOrderedFields();
+
+	// Fill omitted trailing fields from their declared default values.
+	if (auto* id = dynamic_cast<IdentifierExpr*>(node.structObj.get())) {
+		const StructDeclExpr* decl = nullptr;
+		if (!id->typeArgs.empty()) {
+			auto it = genericStructTemplates_.find(id->name);
+			if (it != genericStructTemplates_.end()) decl = it->second;
+		} else {
+			auto it = structDecls_.find(id->name);
+			if (it != structDecls_.end()) decl = it->second;
+		}
+		if (decl && node.arguments.size() < fields.size() && node.arguments.size() < decl->attributes.size()) {
+			size_t have = node.arguments.size();
+			for (size_t i = have; i < fields.size() && i < decl->attributes.size(); ++i) {
+				const auto& attr = decl->attributes[i];
+				if (attr.defaultVal && *attr.defaultVal) {
+					node.arguments.push_back((*attr.defaultVal)->clone());
+				} else {
+					reportError(node.line, node.col,
+						"Missing value for field '" + attr.name + "' of '" + decl->name + "'");
+					break;
+				}
+			}
+		}
+	}
 
 	std::vector<std::shared_ptr<Type>> argTypes;
 	argTypes.reserve(node.arguments.size());
@@ -1122,6 +1314,11 @@ void TypeChecker::visit(MemberAccessExpr &node)
 		reportError(node.line, node.col, "Structure '" + strct->getName() + "' has no member named '" + node.memberName + "'");
 		currentType = prim(BuiltinType::Void);
 		return;
+	}
+
+	if (!field->isPublic && currentStructName_ != strct->getName()) {
+		reportError(node.line, node.col,
+			"Field '" + node.memberName + "' of structure '" + strct->getName() + "' is private");
 	}
 
 	if (isUnsignedField(strct->getName(), node.memberName)) unsignedExprs_.insert(&node);
@@ -1672,6 +1869,21 @@ void TypeChecker::visit(CallExpr& node) {
 				currentType = prim(BuiltinType::Void);
 				return;
 			}
+			auto pubIt = methodPublic_.find(st->getName());
+			bool methodIsPublic = pubIt == methodPublic_.end() ||
+				!pubIt->second.count(ma->memberName) || pubIt->second[ma->memberName];
+			if (!methodIsPublic && currentStructName_ != st->getName()) {
+				reportError(node.line, node.col,
+					"Method '" + ma->memberName + "' of structure '" + st->getName() + "' is private");
+			}
+			auto mutIt = methodMut_.find(st->getName());
+			bool methodIsMut = mutIt != methodMut_.end() &&
+				mutIt->second.count(ma->memberName) && mutIt->second[ma->memberName];
+			if (methodIsMut && !isWritable(*ma->object)) {
+				reportError(node.line, node.col,
+					"Cannot call mutable method '" + ma->memberName +
+					"' on a const value or an immutable reference");
+			}
 			auto* fn = static_cast<FunctionType*>(sym->getType().get());
 			std::vector<std::shared_ptr<Type>> argTypes;
 			for (auto& arg : node.arguments)
@@ -1900,7 +2112,7 @@ void TypeChecker::visit(VarDeclExpr& node) {
 			checkNoNegativeConst(*node.expr, "variable '" + tokenText(node.name) + "'");
 	}
 
-	auto sym = std::make_shared<VarSymbol>(tokenText(node.name), declared, node.expr != nullptr);
+	auto sym = std::make_shared<VarSymbol>(tokenText(node.name), declared, node.expr != nullptr, node.isConst);
 	if (!scopeManager.declare(tokenText(node.name), sym)) {
 		reportError(node.line, node.col, "Redeclaration of variable: " + tokenText(node.name));
 	}
@@ -2138,9 +2350,22 @@ void TypeChecker::visit(ImportExpr& node) {
 						auto structType = buildStructureType(*structure);
 						auto sym = std::make_shared<StructSymbol>(structure->name, structType);
 						scopeManager.declare(structure->name, sym);
+						structDecls_[structure->name] = structure;
 						if (!structure->methods.empty())
 							declareStructMethods(structure->name, *structure, {}, false);
 					}
+				}
+			}
+			else if (auto* typeDecl = dynamic_cast<TypeDeclExpr*>(expr.get())) {
+				if (typeDecl->isPublic) {
+					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), typeDecl->name) != node.importedSymbols.end())) continue;
+					typeDecls_[typeDecl->name] = typeDecl;
+				}
+			}
+			else if (auto* traitDecl = dynamic_cast<TraitDeclExpr*>(expr.get())) {
+				if (traitDecl->isPublic) {
+					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), traitDecl->name) != node.importedSymbols.end())) continue;
+					traits_[traitDecl->name] = traitDecl;
 				}
 			}
 			else if (auto* enumDecl = dynamic_cast<EnumDeclExpr*>(expr.get())) {
