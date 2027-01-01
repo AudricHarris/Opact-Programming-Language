@@ -146,6 +146,7 @@ private:
 	void declareBuiltins();
 	void reportError(size_t line, size_t col, const std::string& primaryMsg, const std::string& note = "");
 	void reportError(const std::string& message);
+	void checkFormatString(CallExpr& node, const std::string& fnName);
 	bool isWritable(Expression& e);
 	std::shared_ptr<Type> valueTypeOf(Expression& node);
 

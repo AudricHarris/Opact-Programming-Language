@@ -387,11 +387,38 @@ void normalizeModules(std::unordered_map<std::string, Module>& modules) {
 	}
 
 	// `impl Player : Updatable { ... }` adds its methods to Player.
+	// `impl Box<T> : Trait { ... }` adds them to the generic template.
 	for (auto* im : impls) {
 		auto it = structs.find(im->targetName);
 		if (it == structs.end()) continue;
+		StructDeclExpr& target = *it->second;
+		if (!im->targetArgs.empty()) {
+			if (!target.isGeneric() || target.typeParams.size() != im->targetArgs.size()) continue;
+			bool allParams = true;
+			for (size_t i = 0; i < target.typeParams.size(); ++i) {
+				auto& a = im->targetArgs[i];
+				if (a.type != DataType::Custom || !a.genericArgs.empty() ||
+					a.dim.size() != 0 || a.isReference || a.customTypeName != target.typeParams[i]) {
+					allParams = false;
+					break;
+				}
+			}
+			if (!allParams) continue;
+			TypeDesc selfDesc;
+			selfDesc.type = DataType::Custom;
+			selfDesc.customTypeName = target.name;
+			selfDesc.genericArgs = im->targetArgs;
+			for (auto& m : im->methods) {
+				if (!m) continue;
+				auto clone = m->clone();
+				// `Box` inside the impl means `Box<T>`.
+				substituteExprTypeParams(clone.get(), {target.name}, {selfDesc});
+				target.methods.push_back(std::move(clone));
+			}
+			continue;
+		}
 		for (auto& m : im->methods) {
-			if (m) it->second->methods.push_back(m->clone());
+			if (m) target.methods.push_back(m->clone());
 		}
 	}
 }

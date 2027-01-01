@@ -89,13 +89,16 @@ struct ImplDeclExpr : Expression {
 	std::string targetName;
 	std::string traitName;
 	std::vector<ExprPtr> methods;
+	std::vector<TypeDesc> targetArgs; // e.g. `impl Box<T>` or `impl Box<i32>`
 
-	ImplDeclExpr(std::string targetName = "", std::string traitName = "", std::vector<ExprPtr> methods = {})
-		: targetName(std::move(targetName)), traitName(std::move(traitName)), methods(std::move(methods)) {}
+	ImplDeclExpr(std::string targetName = "", std::string traitName = "", std::vector<ExprPtr> methods = {},
+		std::vector<TypeDesc> targetArgs = {})
+		: targetName(std::move(targetName)), traitName(std::move(traitName)), methods(std::move(methods)),
+		  targetArgs(std::move(targetArgs)) {}
 
 	void accept(ASTVisitor& visitor) override;
 	[[nodiscard]] ExprPtr clone() const override {
-		return std::make_unique<ImplDeclExpr>(targetName, traitName, cloneVector(methods));
+		return std::make_unique<ImplDeclExpr>(targetName, traitName, cloneVector(methods), targetArgs);
 	}
 	[[nodiscard]] bool requiresSemicolon() const override { return false; }
 };

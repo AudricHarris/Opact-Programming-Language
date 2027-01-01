@@ -41,6 +41,10 @@ void CodeGenerator::visit(ForExpr& node) {
 		} else if (auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(iterVal)) {
 			iterPtr = gep;
 			iterTy  = gep->getResultElementType();
+		} else if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(iterVal)) {
+			// Constant Range() emits a global array; loop over it in place.
+			iterPtr = gv;
+			iterTy  = gv->getValueType();
 		}
 	}
 

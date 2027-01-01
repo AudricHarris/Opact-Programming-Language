@@ -92,6 +92,9 @@ Println("{c.Get()}");
 Rules:
 - `fn` methods read `self`. They cannot change fields of `self`.
 - `mut fn` methods can change fields of `self`.
+- In a struct, trait or impl body, the keyword `fn` is optional for methods.
+  `public getHeight() -> T { ... }` and `mut public Up(T h) { ... }` are
+  valid. `public` and `mut` can come in either order.
 - Write `self` in a parameter list only to be explicit: `mut fn Set(self, i32 v)`.
   Otherwise `self` is added automatically. The old name `this` still works.
 - A `const` variable can call only non-`mut` methods. A `&Type` reference
@@ -119,8 +122,10 @@ struct Box {
 }
 ```
 
-Note: expressions inside `Println("{...}")` format strings are not type
-checked yet. Visibility and const rules do not apply inside them.
+Expressions inside `Printf`/`Println("{...}")` format strings are type checked
+in the current scope. The same rules apply to them as to normal expressions:
+type checks, visibility, `const`, and `mut` method rules. Errors point at the
+`Printf`/`Println` call.
 
 ## 4c. Default field values and struct literals
 
@@ -165,13 +170,24 @@ impl Player : Updatable {
 }
 ```
 
+Generic types also work in `impl`:
+```
+impl Box<T> : Updatable {
+    mut fn Move(&Box other) -> void { ... }
+}
+```
+
 Rules:
+- `impl Box<T> : Trait` adds the methods to every `Box<T>`. Inside the
+  block, `Box` means `Box<T>`.
 - A `mut fn` signature means the method has a mutable `self`.
 - Do not write a typed `self` parameter such as `&mut Self self`. Use
   `mut fn` for a mutable method and `fn` for a read-only method.
 - The `mut` state of the trait method and the impl method must match.
 - Parameter types and the return type must match, with `Self` replaced by the
   type name.
+- Method parameters can be any type, including the struct itself and
+  references such as `&Box other`.
 
 ## 4f. `embed`
 

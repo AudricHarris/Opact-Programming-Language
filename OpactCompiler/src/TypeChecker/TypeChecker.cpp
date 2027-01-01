@@ -1,5 +1,8 @@
 #include "TypeChecker/TypeChecker.hpp"
+#include "CodeGen/StringUtil.hpp"
+#include "Lexer/Lexer.hpp"
 #include "Parser/Ast.hpp"
+#include "Parser/Parser.hpp"
 #include "Parser/CompilerPipeline.hpp"
 #include "Parser/RangeUtil.hpp"
 #include "TypeChecker/Symbol/EnumSymbol.hpp"
@@ -1120,7 +1123,7 @@ void TypeChecker::checkTraitImpl(const ImplDeclExpr& node) {
 		reportError(node.line, node.col, "Unknown trait '" + node.traitName + "'");
 		return;
 	}
-	if (!structDecls_.count(node.targetName)) {
+	if (!structDecls_.count(node.targetName) && !genericStructTemplates_.count(node.targetName)) {
 		reportError(node.line, node.col, "Unknown type '" + node.targetName + "' in impl");
 		return;
 	}
@@ -1697,6 +1700,61 @@ void TypeChecker::visit(ContinueExpr& /*node*/) {
 
 
 
+void TypeChecker::checkFormatString(CallExpr& node, const std::string& fnName) {
+	if (node.arguments.empty() || !node.arguments[0]) return;
+	auto* lit = dynamic_cast<LiteralExpr*>(node.arguments[0].get());
+	if (!lit || lit->kind != LiteralKind::Str) return;
+
+	std::string tmpl = codegen_detail::unescape(
+		expandAnsiEscapes(codegen_detail::stripQuotes(tokenText(lit->lit))));
+
+	for (size_t i = 0; i < tmpl.size(); ++i) {
+		char c = tmpl[i];
+		if (c == '\\' && i + 1 < tmpl.size()) { ++i; continue; }
+		if (c != '{') continue;
+		if (i + 1 < tmpl.size() && tmpl[i + 1] == '{') { ++i; continue; }
+
+		size_t depth = 1, j = i + 1;
+		for (; j < tmpl.size(); ++j) {
+			if (tmpl[j] == '{') ++depth;
+			else if (tmpl[j] == '}' && --depth == 0) break;
+		}
+		if (j >= tmpl.size()) {
+			reportError(node.line, node.col, fnName + ": unterminated '{' in format string");
+			return;
+		}
+
+		std::string inner = codegen_detail::trim(tmpl.substr(i + 1, j - i - 1));
+		if (!inner.empty()) {
+			ExprPtr expr;
+			bool parsed = false;
+			try {
+				Lexer lexer(inner);
+				auto toks = lexer.Tokenize();
+				// Point every token at the Printf/Println call so errors use the
+				// real source location, not the format string's own line 1.
+				for (auto& t : toks) {
+					t = Token(t.getKind(), t.getWord(),
+						static_cast<int>(node.line), static_cast<int>(node.col));
+				}
+				Parser parser(std::move(toks), "<format>", nullptr);
+				expr = parser.parseExpression();
+				parsed = expr != nullptr;
+			} catch (...) {
+				parsed = false;
+			}
+
+			if (!parsed) {
+				reportError(node.line, node.col,
+					fnName + ": invalid expression '" + inner + "' in format string");
+			} else {
+				(void)typeOf(*expr);
+			}
+		}
+		i = j;
+	}
+}
+
 void TypeChecker::visit(CallExpr& node) {
 	if (!node.callee) { currentType = prim(BuiltinType::Void); return; }
 
@@ -1717,6 +1775,7 @@ void TypeChecker::visit(CallExpr& node) {
 			for (size_t i = 1; i < node.arguments.size(); ++i) {
 				if (node.arguments[i]) (void)valueTypeOf(*node.arguments[i]);
 			}
+			checkFormatString(node, id->name);
 		}
 		currentType = prim(BuiltinType::Void);
 		return;

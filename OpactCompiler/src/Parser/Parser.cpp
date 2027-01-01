@@ -397,9 +397,21 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
 		std::optional<Token> memberVis;
-		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
+		bool isMutMethod = false;
+		for (;;)
 		{
-			memberVis = this->consume();
+			if (!memberVis && (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE)))
+			{
+				memberVis = this->consume();
+				continue;
+			}
+			if (!isMutMethod && this->check(TokenKind::MUT))
+			{
+				this->consume();
+				isMutMethod = true;
+				continue;
+			}
+			break;
 		}
 
 		if (this->check(TokenKind::EMBED))
@@ -440,14 +452,10 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 			continue;
 		}
 
-		bool isMutMethod = false;
-		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
-		{
-			this->consume();
-			isMutMethod = true;
-		}
-
-		if (this->check(TokenKind::FN))
+		bool hasFn = this->check(TokenKind::FN);
+		bool looksLikeMethod = this->check(TokenKind::IDENTIFIER)
+			&& this->peekAt(1).getKind() == TokenKind::LPAREN;
+		if (hasFn || looksLikeMethod)
 		{
 			methods.push_back(this->parseFunction(memberVis, false, false, std::nullopt, isMutMethod, true, false));
 			this->match(TokenKind::SEMI);
@@ -516,15 +524,26 @@ ExprPtr Parser::parseTrait(std::optional<Token> visib)
 	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
 		std::optional<Token> mvis;
-		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
-			mvis = this->consume();
 		bool isMutMethod = false;
-		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
+		for (;;)
 		{
-			this->consume();
-			isMutMethod = true;
+			if (!mvis && (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE)))
+			{
+				mvis = this->consume();
+				continue;
+			}
+			if (!isMutMethod && this->check(TokenKind::MUT))
+			{
+				this->consume();
+				isMutMethod = true;
+				continue;
+			}
+			break;
 		}
-		if (!this->check(TokenKind::FN))
+		bool hasFn = this->check(TokenKind::FN);
+		bool looksLikeMethod = this->check(TokenKind::IDENTIFIER)
+			&& this->peekAt(1).getKind() == TokenKind::LPAREN;
+		if (!hasFn && !looksLikeMethod)
 		{
 			std::string error = this->generateError(this->peek().getKind(), "Expected 'fn' in trait body");
 			this->failed = true;
@@ -543,6 +562,10 @@ ExprPtr Parser::parseImpl()
 {
 	Token implTok = this->expect(TokenKind::IMPL, "Expected 'impl'");
 	Token targetTok = this->expect(TokenKind::IDENTIFIER, "Expected type name after 'impl'");
+	std::vector<TypeDesc> targetArgs;
+	if (this->check(TokenKind::LT)) {
+		targetArgs = this->parseTypeArguments();
+	}
 	this->expect(TokenKind::COLON, "Expected ':' between type and trait in impl");
 	Token traitTok = this->expect(TokenKind::IDENTIFIER, "Expected trait name in impl");
 	this->expect(TokenKind::LBRACE, "Expected '{' for opening impl body");
@@ -551,15 +574,26 @@ ExprPtr Parser::parseImpl()
 	while (!this->check(TokenKind::RBRACE) && !this->isAtEnd())
 	{
 		std::optional<Token> mvis;
-		if (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE))
-			mvis = this->consume();
 		bool isMutMethod = false;
-		if (this->check(TokenKind::MUT) && this->peekAt(1).getKind() == TokenKind::FN)
+		for (;;)
 		{
-			this->consume();
-			isMutMethod = true;
+			if (!mvis && (this->check(TokenKind::PUBLIC) || this->check(TokenKind::PRIVATE)))
+			{
+				mvis = this->consume();
+				continue;
+			}
+			if (!isMutMethod && this->check(TokenKind::MUT))
+			{
+				this->consume();
+				isMutMethod = true;
+				continue;
+			}
+			break;
 		}
-		if (!this->check(TokenKind::FN))
+		bool hasFn = this->check(TokenKind::FN);
+		bool looksLikeMethod = this->check(TokenKind::IDENTIFIER)
+			&& this->peekAt(1).getKind() == TokenKind::LPAREN;
+		if (!hasFn && !looksLikeMethod)
 		{
 			std::string error = this->generateError(this->peek().getKind(), "Expected 'fn' in impl body");
 			this->failed = true;
@@ -571,7 +605,7 @@ ExprPtr Parser::parseImpl()
 	}
 	this->expect(TokenKind::RBRACE, "Expected '}' at end of impl body");
 	this->match(TokenKind::SEMI);
-	auto node = std::make_unique<ImplDeclExpr>(targetTok.getWord(), traitTok.getWord(), std::move(methods));
+	auto node = std::make_unique<ImplDeclExpr>(targetTok.getWord(), traitTok.getWord(), std::move(methods), std::move(targetArgs));
 	node->line = implTok.getLine();
 	node->col = implTok.getColumn();
 	return node;
@@ -979,7 +1013,8 @@ ExprPtr Parser::parseExtern()
 ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool isExport, std::optional<std::string> abi,
 	bool isMut, bool isMethod, bool signatureOnly)
 {
-	this->consume(); // consume TokenKind::FN
+	if (this->check(TokenKind::FN))
+		this->consume(); // consume TokenKind::FN when present
 
 	bool isPublic = isMethod
 		? (!visib.has_value() || visib->getKind() == TokenKind::PUBLIC)
