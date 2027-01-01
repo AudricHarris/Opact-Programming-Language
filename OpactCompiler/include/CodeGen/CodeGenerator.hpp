@@ -13,10 +13,10 @@
 //    Builtins/           Printf, Range, Random, Read, Libc, Math ...       //
 //==========================================================================//
 
-#include "../Parser/Ast.hpp"
-#include "../Parser/Parser.hpp"
-#include "../Parser/RangeUtil.hpp"
-#include "../Lexer/Lexer.hpp"
+#include "Parser/Ast.hpp"
+#include "Parser/Parser.hpp"
+#include "Parser/RangeUtil.hpp"
+#include "Lexer/Lexer.hpp"
 
 #include "DynArray.hpp"
 #include "StringUtil.hpp"
@@ -35,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 //==========================================================================//
@@ -74,9 +75,9 @@ public:
 	                      llvm::Type* ret, std::vector<llvm::Type*> params,
 	                      bool variadic = false);
 
-	// Declares the PUBLIC functions of an imported module as external
-	// functions so this module can call them. Call before visiting your AST.
-	void declareImportedFunctions(Expression* moduleRoot);
+	// Declares the public/exported structs, enums and functions of an imported
+	// module so this module can use them. Call before visiting your AST.
+	void declareImportedDeclarations(Expression* moduleRoot);
 
 	//----------------------------------------------------------------------//
 	//  Visitors                                         [Core/, Visitors/] //
@@ -115,8 +116,7 @@ public:
 	void visit(SwitchExpr& node) override;
 
 	// Not implemented yet
-	void visit(GenericCallExpr&) override {}
-	void visit(TupleLiteralExpr&) override {}
+	void visit(GenericCallExpr& node) override;
 
 private:
 	//----------------------------------------------------------------------//
@@ -221,6 +221,14 @@ private:
 	llvm::Type* getExprType(Expression* e);
 
 	const EnumVariantInfo* findEnumVariant(const EnumInfo& einfo, const std::string& variantName) const;
+
+	// Generic enum templates and monomorphized instances.
+	std::unordered_map<std::string, const EnumDeclExpr*> enumTemplates_;
+	std::unordered_set<std::string> enumsInstantiating_;
+	EnumInfo* getOrInstantiateEnum(const std::string& name, const std::vector<TypeDesc>& args);
+	TypeDesc substituteTypeParams(const TypeDesc& desc, const EnumDeclExpr& tmpl,
+	                              const std::vector<TypeDesc>& args) const;
+
 	//----------------------------------------------------------------------//
 	//  State                                                               //
 	//----------------------------------------------------------------------//

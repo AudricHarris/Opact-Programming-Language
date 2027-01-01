@@ -4,7 +4,7 @@
 //  registerBuiltin / registerExternal are the two registration primitives. //
 //  See CodeGen/docs/ADDING_FEATURES.md for a step-by-step recipe.          //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
+#include "CodeGen/CodeGenerator.hpp"
 
 void CodeGenerator::registerBuiltins() {
 	registerFormatBuiltins();   // Printf, Println      -> Format.cpp

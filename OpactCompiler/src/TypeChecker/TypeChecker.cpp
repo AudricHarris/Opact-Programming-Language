@@ -1,17 +1,20 @@
-#include "TypeChecker.hpp"
-#include "../Parser/Ast.hpp"
-#include "../Parser/CompilerPipeline.hpp"
-#include "../Parser/RangeUtil.hpp"
-#include "Symbol/EnumSymbol.hpp"
-#include "Symbol/FunctionSymbol.hpp"
-#include "Symbol/StructSymbol.hpp"
-#include "Symbol/VarSymbol.hpp"
-#include "Types/ArrayType.hpp"
-#include "Types/PrimitiveType.hpp"
-#include "Types/ReferenceType.hpp"
-#include "Types/StructType.hpp"
-#include "Types/Type.hpp"
+#include "TypeChecker/TypeChecker.hpp"
+#include "Parser/Ast.hpp"
+#include "Parser/CompilerPipeline.hpp"
+#include "Parser/RangeUtil.hpp"
+#include "TypeChecker/Symbol/EnumSymbol.hpp"
+#include "TypeChecker/Symbol/FunctionSymbol.hpp"
+#include "TypeChecker/Symbol/StructSymbol.hpp"
+#include "TypeChecker/Symbol/VarSymbol.hpp"
+#include "TypeChecker/Types/ArrayType.hpp"
+#include "TypeChecker/Types/PrimitiveType.hpp"
+#include "TypeChecker/Types/ReferenceType.hpp"
+#include "TypeChecker/Types/StructType.hpp"
+#include "TypeChecker/Types/Type.hpp"
+
+namespace fs = std::filesystem;
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -121,11 +124,6 @@ namespace {
 			return true;
 		}
 		return false;
-	}
-
-	int resolveExplicitValue(int v, int fallback) {
-		(void)v;
-		return fallback;
 	}
 
 	int resolveExplicitValue(const std::optional<int>& v, int fallback) {
@@ -288,11 +286,108 @@ std::shared_ptr<EnumType> TypeChecker::buildEnumType(const EnumDeclExpr& enumDec
 }
 
 void TypeChecker::declareEnum(const EnumDeclExpr& enumDecl) {
+	if (enumDecl.isGeneric()) {
+		registerGenericEnum(enumDecl);
+		return;
+	}
 	auto sym = std::make_shared<EnumSymbol>(enumDecl.name, buildEnumType(enumDecl));
 	if (!scopeManager.declare(enumDecl.name, sym)) {
 		reportError(enumDecl.line, enumDecl.col, "Redeclaration of enum: " + enumDecl.name);
 	}
 	declaredEnums_.insert(&enumDecl);
+}
+
+void TypeChecker::registerGenericEnum(const EnumDeclExpr& enumDecl) {
+	auto it = genericEnumTemplates_.find(enumDecl.name);
+	if (it != genericEnumTemplates_.end() && it->second != &enumDecl) {
+		reportError(enumDecl.line, enumDecl.col, "Redeclaration of generic enum: " + enumDecl.name);
+		return;
+	}
+	std::unordered_set<std::string> seen;
+	for (const auto& tp : enumDecl.typeParams) {
+		if (!seen.insert(tp).second) {
+			reportError(enumDecl.line, enumDecl.col,
+				"Duplicate type parameter '" + tp + "' in enum '" + enumDecl.name + "'");
+		}
+	}
+	genericEnumTemplates_[enumDecl.name] = &enumDecl;
+	declaredEnums_.insert(&enumDecl);
+}
+
+TypeDesc TypeChecker::substituteTypeParams(const TypeDesc& desc, const EnumDeclExpr& tmpl,
+		const std::vector<TypeDesc>& args) const {
+	if (desc.type == DataType::Custom && desc.genericArgs.empty()) {
+		for (size_t i = 0; i < tmpl.typeParams.size(); ++i) {
+			if (tmpl.typeParams[i] == desc.customTypeName) {
+				TypeDesc actual = (i < args.size()) ? args[i] : TypeDesc{};
+				if (!desc.dim.empty()) {
+					actual.dim.insert(actual.dim.end(), desc.dim.begin(), desc.dim.end());
+				}
+				if (desc.isReference) {
+					actual.isReference = true;
+					actual.isMutable = desc.isMutable;
+				}
+				return actual;
+			}
+		}
+	}
+	TypeDesc out = desc;
+	out.genericArgs.clear();
+	for (const auto& ga : desc.genericArgs) {
+		out.genericArgs.push_back(substituteTypeParams(ga, tmpl, args));
+	}
+	return out;
+}
+
+std::shared_ptr<EnumType> TypeChecker::instantiateEnum(const std::string& name,
+		const std::vector<TypeDesc>& args, size_t line, size_t col) {
+	auto tit = genericEnumTemplates_.find(name);
+	if (tit == genericEnumTemplates_.end() || !tit->second) {
+		reportError(line, col, "Unknown generic enum type: " + name);
+		return std::make_shared<EnumType>(name);
+	}
+	const EnumDeclExpr& tmpl = *tit->second;
+	if (args.size() != tmpl.typeParams.size()) {
+		reportError(line, col,
+			"Enum '" + name + "' expects " + std::to_string(tmpl.typeParams.size()) +
+			" type argument(s), got " + std::to_string(args.size()));
+		return std::make_shared<EnumType>(name);
+	}
+
+	std::string mangled = mangleGenericName(name, args);
+	auto cit = instantiatedEnums_.find(mangled);
+	if (cit != instantiatedEnums_.end()) return cit->second;
+
+	if (enumsInstantiating_.count(mangled)) {
+		reportError(line, col, "Recursive generic enum instantiation is not supported: " + mangled);
+		return std::make_shared<EnumType>(mangled, name);
+	}
+	enumsInstantiating_.insert(mangled);
+
+	auto enumTy = std::make_shared<EnumType>(mangled, name);
+	size_t maxPayloadSize = 0;
+	int nextTag = 0;
+
+	for (const auto& field : tmpl.fields) {
+		std::vector<StructField> payload;
+		size_t offset = 0;
+		for (size_t i = 0; i < field.attributes.size(); ++i) {
+			const auto& attr = field.attributes[i];
+			TypeDesc sub = substituteTypeParams(attr.type, tmpl, args);
+			std::shared_ptr<Type> attrType = fromDesc(sub);
+			std::string attrName = attr.name.empty() ? ("_" + std::to_string(i)) : attr.name;
+			payload.push_back(StructField{attrName, attrType, offset});
+			offset += attrType->getSize();
+		}
+		if (offset > maxPayloadSize) maxPayloadSize = offset;
+		int tag = resolveExplicitValue(field.explicitValue, nextTag);
+		nextTag = tag + 1;
+		enumTy->addVariant(field.name, tag, std::move(payload));
+	}
+	enumTy->setSize(prim(BuiltinType::Int)->getSize() + maxPayloadSize);
+	enumsInstantiating_.erase(mangled);
+	instantiatedEnums_[mangled] = enumTy;
+	return enumTy;
 }
 
 // Rejects negative integer constants, descending into (nested) array literals.
@@ -393,6 +488,14 @@ std::shared_ptr<Type> TypeChecker::fromDesc(const TypeDesc& d) {
 		case DataType::Custom: {
 								   std::string name = d.customTypeName;
 								   if (name.empty() && d.customName) name = tokenText(*d.customName);
+								   if (!d.genericArgs.empty()) {
+									   baseType = instantiateEnum(name, d.genericArgs, 0, 0);
+									   break;
+								   }
+								   if (genericEnumTemplates_.count(name)) {
+									   reportError("Generic enum '" + name + "' requires type arguments, e.g. " + name + "<i32>");
+									   return prim(BuiltinType::Void);
+								   }
 								   auto sym = scopeManager.lookup(name);
 
 								   if (!sym || (sym->getKind() != SymbolKind::Struct && sym->getKind() != SymbolKind::Enum)) {
@@ -807,11 +910,22 @@ bool isTypeCompatible(const std::shared_ptr<Type>& expected, const Type* actual)
 // ---------- Enums, Match & Switch ----------
 
 void TypeChecker::visit(EnumDeclExpr& node) {
+	if (node.isGeneric()) {
+		registerGenericEnum(node);
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 	if (!declaredEnums_.count(&node)) declareEnum(node);
 	currentType = prim(BuiltinType::Void);
 }
 
 void TypeChecker::visit(EnumCreateExpr& node) {
+	if (genericEnumTemplates_.count(node.enumName)) {
+		reportError(node.line, node.col,
+			"Generic enum '" + node.enumName + "' requires type arguments");
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 	auto sym = scopeManager.lookup(node.enumName);
 	if (!sym || sym->getKind() != SymbolKind::Enum) {
 		reportError(node.line, node.col, "Unknown enum type: " + node.enumName);
@@ -979,7 +1093,8 @@ void TypeChecker::visit(MatchExpr& node) {
 			continue;
 		}
 
-		if (arm.pattern.enumName && *arm.pattern.enumName != enumTy->getName()) {
+		if (arm.pattern.enumName && *arm.pattern.enumName != enumTy->getName() &&
+			*arm.pattern.enumName != enumTy->getBaseName()) {
 			reportError(node.line, node.col,
 					"Pattern enum '" + *arm.pattern.enumName +
 					"' does not match scrutinee type '" + enumTy->getName() + "'");
@@ -1116,6 +1231,28 @@ void TypeChecker::visit(ContinueExpr& /*node*/) {
 
 void TypeChecker::visit(CallExpr& node) {
 	if (!node.callee) { currentType = prim(BuiltinType::Void); return; }
+
+	// Printf/Println are variadic: first argument is the format string, the
+	// rest are formatted values of any type.
+	if (auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get());
+		id && (id->name == "Printf" || id->name == "Println")) {
+		if (node.arguments.empty()) {
+			reportError(node.line, node.col, id->name + " needs a format string");
+		} else {
+			if (node.arguments[0]) {
+				auto fmtType = valueTypeOf(*node.arguments[0]);
+				if (!isPrim(fmtType, BuiltinType::Str)) {
+					reportError(node.line, node.col,
+						id->name + ": first argument must be a string, got " + fmtType->toString());
+				}
+			}
+			for (size_t i = 1; i < node.arguments.size(); ++i) {
+				if (node.arguments[i]) (void)valueTypeOf(*node.arguments[i]);
+			}
+		}
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 
 	if (auto* id = dynamic_cast<IdentifierExpr*>(node.callee.get())) {
 		if (!scopeManager.lookup(id->name)) {
@@ -1350,8 +1487,18 @@ void TypeChecker::visit(ArrayIndexExpr& node) {
 }
 
 void TypeChecker::visit(IdentifierExpr& node) {
+	if (!node.typeArgs.empty()) {
+		currentType = instantiateEnum(node.name, node.typeArgs, node.line, node.col);
+		return;
+	}
 	auto symbol = scopeManager.lookup(node.name);
 	if (!symbol) {
+		if (genericEnumTemplates_.count(node.name)) {
+			reportError(node.line, node.col,
+				"Generic enum '" + node.name + "' requires type arguments, e.g. " + node.name + "<i32>");
+			currentType = prim(BuiltinType::Void);
+			return;
+		}
 		reportError(node.line, node.col, "Undeclared identifier: " + node.name);
 		currentType = prim(BuiltinType::Void);
 		return;
@@ -1552,7 +1699,10 @@ void TypeChecker::visit(LoopExpr& node) {
 }
 
 void TypeChecker::visit(ImportExpr& node) {
-	if (!pipeline) return;
+	if (!pipeline) {
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
 
 	std::string actualPath = "";
 	for (const auto& seg : node.path.segments) {
@@ -1585,7 +1735,7 @@ void TypeChecker::visit(ImportExpr& node) {
 				}
 			}
 			else if (auto* structure = dynamic_cast<StructDeclExpr*>(expr.get())) {
-				if (structure->isPublic) {
+				if (structure->isPublic || structure->isExport) {
 					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), structure->name) != node.importedSymbols.end())) continue;
 
 					auto structType = buildStructureType(*structure);
@@ -1594,11 +1744,15 @@ void TypeChecker::visit(ImportExpr& node) {
 				}
 			}
 			else if (auto* enumDecl = dynamic_cast<EnumDeclExpr*>(expr.get())) {
-				if (enumDecl->isPublic) {
+				if (enumDecl->isPublic || enumDecl->isExport) {
 					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), enumDecl->name) != node.importedSymbols.end())) continue;
 
-					auto sym = std::make_shared<EnumSymbol>(enumDecl->name, buildEnumType(*enumDecl));
-					scopeManager.declare(enumDecl->name, sym);
+					if (enumDecl->isGeneric()) {
+						registerGenericEnum(*enumDecl);
+					} else {
+						auto sym = std::make_shared<EnumSymbol>(enumDecl->name, buildEnumType(*enumDecl));
+						scopeManager.declare(enumDecl->name, sym);
+					}
 				}
 			}
 		}
@@ -1610,9 +1764,18 @@ void TypeChecker::visit(ImportExpr& node) {
 void TypeChecker::visit(CastExpr& node) {
 	if (!node.expr) { currentType = prim(BuiltinType::Void); return; }
 
+	// Check the operand so errors inside it are reported.
+	auto operandType = valueTypeOf(*node.expr);
+	if (!operandType) reportError(node.line, node.col, "Invalid expression in cast");
+
 	auto t = fromDesc(node.castType);
 	if (isUnsignedDesc(node.castType)) unsignedExprs_.insert(&node);
 	currentType = t;
+}
+
+void TypeChecker::visit(GenericCallExpr& node) {
+	reportError(node.line, node.col, "Generic function calls are not supported yet");
+	currentType = prim(BuiltinType::Void);
 }
 
 // ---------- Assignment / ++ -- (with mutability enforcement) ----------

@@ -7,7 +7,7 @@
 //    A) wrap a C function            -> registerExternal(...)              //
 //    B) emit your own LLVM IR        -> registerBuiltin(name, lambda)      //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
+#include "CodeGen/CodeGenerator.hpp"
 
 void CodeGenerator::registerMathBuiltins() {
 	llvm::Type* f64 = builder.getDoubleTy();

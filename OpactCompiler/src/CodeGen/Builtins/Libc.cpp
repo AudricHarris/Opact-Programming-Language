@@ -3,8 +3,8 @@
 //  registerExternal(userName, cName, returnType, {paramTypes}) declares the C//
 //  function lazily and coerces the arguments for you.                      //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <cstdint>
 
 void CodeGenerator::registerLibcBuiltins() {

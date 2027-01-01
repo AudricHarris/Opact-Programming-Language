@@ -1,16 +1,25 @@
-#include "CompilerPipeline.hpp"
-#include "../Parser/Parser.hpp"
-#include "../Parser/Ast.hpp"
-#include "../Token/TokenType.hpp"
+#include "Parser/CompilerPipeline.hpp"
+#include "Parser/Parser.hpp"
+#include "Parser/Ast.hpp"
+#include "Token/TokenType.hpp"
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+// Parser workers run in parallel, so diagnostics are printed under a lock.
+static std::mutex g_parseErrorMutex;
+
+static void printParseError(const std::string& msg) {
+	std::lock_guard<std::mutex> lock(g_parseErrorMutex);
+	std::cerr << msg;
+}
 
 // Marker stored in TypeDesc::dim for a '?' dimension (size unknown / inferred).
 // Consider moving this to Ast.hpp so the type checker / codegen can use it too.
@@ -89,7 +98,8 @@ Token Parser::expect(TokenKind kind, std::string_view errorMsg) {
 
 	std::string formattedError = this->generateError(kind, msg); 
 
-	std::cout << formattedError << "\n";
+	this->failed = true;
+	printParseError(formattedError);
 	throw std::runtime_error(formattedError);
 }
 
@@ -137,6 +147,7 @@ ExprPtr Parser::parseModule()
 		}
 		catch (const std::exception& e)
 		{
+			this->failed = true;
 			this->synchronize();
 		}
 	}
@@ -181,12 +192,12 @@ ExprPtr Parser::parseTopLevel()
 
 	if (this->check(TokenKind::STRUCT))
 	{
-		return this->parseStruct(visibility);
+		return this->parseStruct(visibility, isExport);
 	}
 
 	if (this->check(TokenKind::ENUM))
 	{
-		return this->parseEnum(visibility);
+		return this->parseEnum(visibility, isExport);
 	}
 
 	this->consume();
@@ -212,7 +223,7 @@ void Parser::addModule(std::vector<std::string> path)
 	actualPath.append(".op");
 
 	this->importFiles.push_back(actualPath);
-	this->pipeline->enqueueFile(actualPath, this->filePath);
+	if (this->pipeline) this->pipeline->enqueueFile(actualPath, this->filePath);
 }
 
 ExprPtr Parser::parseImport()
@@ -283,11 +294,57 @@ DataType determineType(const Token& t)
 	return DataType::Custom;
 }
 
+TypeDesc Parser::parseTypeDesc(bool allowReference)
+{
+	TypeDesc d;
+	if (allowReference && this->match(TokenKind::AND))
+	{
+		d.isReference = true;
+		if (this->match(TokenKind::MUT)) d.isMutable = true;
+	}
+
+	Token typeTok = this->expect(TokenKind::IDENTIFIER, "Expected type name");
+	d.type = determineType(typeTok);
+	d.customTypeName = typeTok.getWord();
+
+	if (this->check(TokenKind::LT))
+	{
+		d.genericArgs = this->parseTypeArguments();
+	}
+
+	while (this->match(TokenKind::LBRACKET))
+	{
+		if (this->match(TokenKind::QUESTION))
+		{
+			d.dim.push_back(UNKNOWN_DIM);
+		}
+		else
+		{
+			Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
+			d.dim.push_back(std::stoi(sizeTok.getWord()));
+		}
+		this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
+	}
+
+	return d;
+}
+
+std::vector<TypeDesc> Parser::parseTypeArguments()
+{
+	std::vector<TypeDesc> args;
+	this->expect(TokenKind::LT, "Expected '<' before type arguments");
+	do {
+		args.push_back(this->parseTypeDesc(true));
+	} while (this->match(TokenKind::COMMA));
+	this->expect(TokenKind::GT, "Expected '>' after type arguments");
+	return args;
+}
+
 //-----------------------//
 //-- Parsing Structure --//
 //-----------------------//
 
-ExprPtr Parser::parseStruct(std::optional<Token> visib)
+ExprPtr Parser::parseStruct(std::optional<Token> visib, bool isExport)
 {
 	this->consume(); // TokenKind::STRUCT
 
@@ -305,40 +362,9 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib)
 	std::vector<StructureField> fields;
 	do
 	{
-		bool isMut = false, isRef = false;
-		if (this->check(TokenKind::AND))
-		{
-			isRef = true;
-			this->consume();
-			if (this->check(TokenKind::MUT))
-			{
-				isMut = true;
-				this->consume();
-			}
-		}
-
-		Token ptypeTok = this->expect(TokenKind::IDENTIFIER, "Expected type for the param");
-
-		TypeDesc ptype;
-		ptype.type = determineType(ptypeTok);
-		ptype.customTypeName = ptypeTok.getWord();
-		ptype.isReference = isRef;
-		ptype.isMutable = isMut;
-
-		// Parse optional array dimensions like [20][20]
-		while (this->match(TokenKind::LBRACKET))
-		{
-			if (this->match(TokenKind::QUESTION))
-			{
-				ptype.dim.push_back(UNKNOWN_DIM);
-			}
-			else
-			{
-				Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-				ptype.dim.push_back(std::stoi(sizeTok.getWord()));
-			}
-			this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-		}
+		TypeDesc ptype = this->parseTypeDesc(true);
+		bool isRef = ptype.isReference;
+		bool isMut = ptype.isMutable;
 
 		Token pnameTok = this->expect(TokenKind::IDENTIFIER, "Expected name for the param");
 
@@ -353,14 +379,14 @@ ExprPtr Parser::parseStruct(std::optional<Token> visib)
 	}
 	while (!this->match(TokenKind::RBRACE));
 
-	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic);
+	return makeNode<StructDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, isExport);
 }
 
 //-------------------//
 //-- Parsing Enums --//
 //-------------------//
 
-ExprPtr Parser::parseEnum(std::optional<Token> visib)
+ExprPtr Parser::parseEnum(std::optional<Token> visib, bool isExport)
 {
 	this->consume(); // TokenKind::ENUM
 
@@ -368,6 +394,17 @@ ExprPtr Parser::parseEnum(std::optional<Token> visib)
 
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected identifier as enum name");
 	std::string name = nameTok.getWord();
+
+	// Optional generic type parameters: enum Test<t, u>
+	std::vector<std::string> typeParams;
+	if (this->match(TokenKind::LT))
+	{
+		do {
+			Token tpTok = this->expect(TokenKind::IDENTIFIER, "Expected type parameter name");
+			typeParams.push_back(tpTok.getWord());
+		} while (this->match(TokenKind::COMMA));
+		this->expect(TokenKind::GT, "Expected '>' after type parameters");
+	}
 
 	this->expect(TokenKind::LBRACE, "Expected '{' for opening enum body");
 
@@ -394,38 +431,9 @@ ExprPtr Parser::parseEnum(std::optional<Token> visib)
 						if (this->check(TokenKind::RPAREN))
 							break;
 
-						bool isMut = false, isRef = false;
-						if (this->check(TokenKind::AND))
-						{
-							isRef = true;
-							this->consume();
-							if (this->check(TokenKind::MUT))
-							{
-								isMut = true;
-								this->consume();
-							}
-						}
-
-						Token attrTypeTok = this->expect(TokenKind::IDENTIFIER, "Expected type for enum variant field");
-						TypeDesc attrType;
-						attrType.type = determineType(attrTypeTok);
-						attrType.customTypeName = attrTypeTok.getWord();
-						attrType.isReference = isRef;
-						attrType.isMutable = isMut;
-
-						while (this->match(TokenKind::LBRACKET))
-						{
-							if (this->match(TokenKind::QUESTION))
-							{
-								attrType.dim.push_back(UNKNOWN_DIM);
-							}
-							else
-							{
-								Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-								attrType.dim.push_back(std::stoi(sizeTok.getWord()));
-							}
-							this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-						}
+						TypeDesc attrType = this->parseTypeDesc(true);
+						bool isRef = attrType.isReference;
+						bool isMut = attrType.isMutable;
 
 						// Nom du champ optionnel (ex: IsHuman(i32 test) ou IsHuman(i32))
 						std::string attrName;
@@ -464,7 +472,7 @@ ExprPtr Parser::parseEnum(std::optional<Token> visib)
 	this->expect(TokenKind::RBRACE, "Expected '}' at end of enum body");
 	this->match(TokenKind::SEMI); // ';' optionnel après '}'
 
-	auto node = makeNode<EnumDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic);
+	auto node = makeNode<EnumDeclExpr>(nameTok, std::move(name), std::move(fields), isPublic, std::move(typeParams), isExport);
 	return node;
 }
 
@@ -530,7 +538,10 @@ ExprPtr Parser::parseMatch()
 	this->expect(TokenKind::MATCH, "Expected 'match' at the start of a match expression");
 
 	bool hasParens = this->match(TokenKind::LPAREN);
+	bool prevSuppress = this->suppressStructCreate;
+	if (!hasParens) this->suppressStructCreate = true;
 	ExprPtr scrutinee = this->parseExpression();
+	this->suppressStructCreate = prevSuppress;
 	if (hasParens)
 	{
 		this->expect(TokenKind::RPAREN, "Expected ')' after match expression");
@@ -617,6 +628,27 @@ ExprPtr Parser::parseMatch()
 //----------------------//
 //-- Parsing Function --//
 //----------------------//
+static bool skipGenericArgsLookahead(const std::vector<Token>& tokens, size_t base, size_t& offset)
+{
+	if (base + offset >= tokens.size() || tokens[base + offset].getKind() != TokenKind::LT) return true;
+	int depth = 0;
+	while (base + offset < tokens.size()) {
+		TokenKind k = tokens[base + offset].getKind();
+		if (k == TokenKind::LT) depth++;
+		else if (k == TokenKind::GT) {
+			depth--;
+			offset++;
+			if (depth == 0) return true;
+			continue;
+		} else if (k == TokenKind::END_OF_FILE || k == TokenKind::SEMI ||
+		           k == TokenKind::LBRACE || k == TokenKind::RBRACE) {
+			return false;
+		}
+		offset++;
+	}
+	return false;
+}
+
 bool Parser::parseIsVarDeclRef()
 {
 	size_t offset = 1;
@@ -626,6 +658,7 @@ bool Parser::parseIsVarDeclRef()
 	bool hasType = (this->peekAt(offset).getKind() == TokenKind::IDENTIFIER);
 	if (!hasType) return false;
 	offset++;
+	if (!skipGenericArgsLookahead(this->tokens, this->idx, offset)) return false;
 
 	while (this->peekAt(offset).getKind() == TokenKind::LBRACKET)
 	{
@@ -650,7 +683,7 @@ bool Parser::parseIsVarDeclRef()
 
 bool Parser::parseIsVarDecl()
 {
-	int index = 0;
+	size_t index = 0;
 
 	// 1. The "type" is an identifier (e.g., int, i32, str, Human)
 	if (this->peekAt(index).getKind() != TokenKind::IDENTIFIER) {
@@ -658,7 +691,10 @@ bool Parser::parseIsVarDecl()
 	}
 	index++;
 
-	// 2. Optional: handle array brackets if they are part of the type (e.g., int[] or int[10])
+	// 1b. Optional generic arguments: Test<i32> x
+	if (!skipGenericArgsLookahead(this->tokens, this->idx, index)) return false;
+
+	// 2. Optional: array brackets as part of the type (e.g., int[] or int[10])
 	while (this->peekAt(index).getKind() == TokenKind::LBRACKET) {
 		index++;
 		while (this->peekAt(index).getKind() != TokenKind::RBRACKET && 
@@ -676,7 +712,7 @@ bool Parser::parseIsVarDecl()
 	}
 	index++;
 
-// 4. Confirm it's a declaration by checking for '=', ';', or ':' in a for-each header
+	// 4. Confirm it's a declaration by checking for '=', ';', or ':' in a for-each header
 	TokenKind nextKind = this->peekAt(index).getKind();
 	return (nextKind == TokenKind::ASSIGN || nextKind == TokenKind::SEMI || nextKind == TokenKind::COLON);
 }
@@ -741,40 +777,9 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 	{
 		do
 		{
-			bool isMut = false, isRef = false;
-			if (this->check(TokenKind::AND))
-			{
-				isRef = true;
-				this->consume();
-				if (this->check(TokenKind::MUT))
-				{
-					isMut = true;
-					this->consume();
-				}
-			}
-
-			Token ptypeTok = this->expect(TokenKind::IDENTIFIER, "Expected type for the param");
-
-			TypeDesc ptype;
-			ptype.type = determineType(ptypeTok);
-			ptype.customTypeName = ptypeTok.getWord();
-			ptype.isReference = isRef;
-			ptype.isMutable = isMut;
-
-			// Parse optional array dimensions like [20][20] or [?][?]
-			while (this->match(TokenKind::LBRACKET))
-			{
-				if (this->match(TokenKind::QUESTION))
-				{
-					ptype.dim.push_back(UNKNOWN_DIM);
-				}
-				else
-				{
-					Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-					ptype.dim.push_back(std::stoi(sizeTok.getWord()));
-				}
-				this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-			}
+			TypeDesc ptype = this->parseTypeDesc(true);
+			bool isMut = ptype.isMutable;
+			bool isRef = ptype.isReference;
 
 			Token pnameTok = this->expect(TokenKind::IDENTIFIER, "Expected name for the param");
 
@@ -796,38 +801,7 @@ ExprPtr Parser::parseFunction(std::optional<Token> visib, bool isExtern, bool is
 
 	if (this->match(TokenKind::RETURN_TYPE))
 	{
-		bool isMut = false, isRef = false;
-		if (this->check(TokenKind::AND))
-		{
-			isRef = true;
-			this->consume();
-			if (this->check(TokenKind::MUT))
-			{
-				isMut = true;
-				this->consume();
-			}
-		}
-
-		Token retTypeTok = this->expect(TokenKind::IDENTIFIER, "Expected a return type for the function");
-		returnType.type = determineType(retTypeTok);
-		returnType.customTypeName = retTypeTok.getWord();
-		returnType.isReference = isRef;
-		returnType.isMutable = isMut;
-
-		// Parse optional array dimensions on return types as well
-		while (this->match(TokenKind::LBRACKET))
-		{
-			if (this->match(TokenKind::QUESTION))
-			{
-				returnType.dim.push_back(UNKNOWN_DIM);
-			}
-			else
-			{
-				Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-				returnType.dim.push_back(std::stoi(sizeTok.getWord()));
-			}
-			this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-		}
+		returnType = this->parseTypeDesc(true);
 	}
 
 	ExprPtr body = nullptr;
@@ -877,6 +851,7 @@ ExprPtr Parser::parseBlock()
 					}
 				}
 			} catch (const std::exception& e) {
+				this->failed = true;
 				this->synchronize();
 			}
 		}
@@ -896,6 +871,7 @@ ExprPtr Parser::parseBlock()
 				this->expect(TokenKind::SEMI, "Expected ';' after statement");
 			}
 		} catch (const std::exception& e) {
+			this->failed = true;
 			this->synchronize();
 		}
 	}
@@ -1075,38 +1051,7 @@ ExprPtr Parser::parseReturn()
 ExprPtr Parser::parseVarDecl()
 {
 	Token startTok = this->peek();
-	TypeDesc desc;
-
-	// Handle reference types (& / &mut)
-	if (this->match(TokenKind::AND))
-	{
-		desc.isReference = true;
-		if (this->match(TokenKind::MUT))
-		{
-			desc.isMutable = true;
-		}
-	}
-
-	// Parse Base Type Identifier (e.g. i32, bool, MyClass)
-	Token typeTok = this->expect(TokenKind::IDENTIFIER, "Expected type name for variable declaration");
-	desc.type = determineType(typeTok); 
-	desc.customTypeName = typeTok.getWord();
-
-	// Parse Array Dimensions [5][10]...
-	while (this->match(TokenKind::LBRACKET))
-	{
-		if (this->match(TokenKind::QUESTION))
-		{
-			desc.dim.push_back(UNKNOWN_DIM);
-		}
-		else
-		{
-			Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-			desc.dim.push_back(std::stoi(sizeTok.getWord()));
-		}
-
-		this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-	}
+	TypeDesc desc = this->parseTypeDesc(true);
 
 	// Parse Variable Name Identifier (e.g. t, x, my_var)
 	Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected variable name");
@@ -1310,6 +1255,28 @@ ExprPtr Parser::parseUnary()
 	return this->parsePostfix(std::move(expr));
 }
 
+bool Parser::lookaheadGenericEnumUse() const
+{
+	if (this->peek().getKind() != TokenKind::LT) return false;
+	int depth = 0;
+	for (size_t i = this->idx; i < this->tokens.size(); ++i) {
+		TokenKind k = this->tokens[i].getKind();
+		if (k == TokenKind::LT) {
+			depth++;
+		} else if (k == TokenKind::GT) {
+			depth--;
+			if (depth == 0) {
+				return i + 1 < this->tokens.size() &&
+					this->tokens[i + 1].getKind() == TokenKind::COLON_COLON;
+			}
+		} else if (k == TokenKind::END_OF_FILE || k == TokenKind::SEMI ||
+		           k == TokenKind::LBRACE || k == TokenKind::RBRACE) {
+			return false;
+		}
+	}
+	return false;
+}
+
 ExprPtr Parser::parsePostfix(ExprPtr expr)
 {
 	// Lookahead: IDENTIFIER ( '[' ... ']' )+ IDENTIFIER  -> a typed array argument.
@@ -1330,6 +1297,14 @@ ExprPtr Parser::parsePostfix(ExprPtr expr)
 	};
 
 	while (true) {
+		// 0. Generic enum use: Test<i32>::Variant
+		if (this->check(TokenKind::LT) && this->lookaheadGenericEnumUse()) {
+			if (auto* id = dynamic_cast<IdentifierExpr*>(expr.get())) {
+				id->typeArgs = this->parseTypeArguments();
+				continue;
+			}
+		}
+
 		// 1. Array Indexing
 		if (this->check(TokenKind::LBRACKET)) {
 			std::vector<ExprPtr> indices;
@@ -1357,7 +1332,7 @@ ExprPtr Parser::parsePostfix(ExprPtr expr)
 		}
 
 		// 4. Structure/Class defining
-		if (this->match(TokenKind::LBRACE)){
+		if (!this->suppressStructCreate && this->match(TokenKind::LBRACE)){
 			std::vector<ExprPtr> args;
 			if (!this->check(TokenKind::RBRACE))
 			{
@@ -1367,24 +1342,8 @@ ExprPtr Parser::parsePostfix(ExprPtr expr)
 						args.push_back(makeNode<IdentifierExpr>(skipTok, "_"));
 					} else if (isTypedArrayArg()) {
 						// Typed array argument: Tile[20][20] map  (or Tile[?][?] map)
-						Token typeTok = this->expect(TokenKind::IDENTIFIER, "Expected element type");
-						TypeDesc desc;
-						desc.type = determineType(typeTok);
-						desc.customTypeName = typeTok.getWord();
-
-						while (this->match(TokenKind::LBRACKET))
-						{
-							if (this->match(TokenKind::QUESTION))
-							{
-								desc.dim.push_back(UNKNOWN_DIM);
-							}
-							else
-							{
-								Token sizeTok = this->expect(TokenKind::LIT_INT, "Expected integer dimension size or '?' inside brackets []");
-								desc.dim.push_back(std::stoi(sizeTok.getWord()));
-							}
-							this->expect(TokenKind::RBRACKET, "Expected closing ']' after array size");
-						}
+						Token typeTok = this->peek();
+						TypeDesc desc = this->parseTypeDesc(true);
 
 						Token nameTok = this->expect(TokenKind::IDENTIFIER, "Expected name after array type");
 						std::optional<ExprPtr> initExpr = std::nullopt;
@@ -1431,12 +1390,7 @@ ExprPtr Parser::parsePostfix(ExprPtr expr)
 
 		// 7. Type Casting
 		if (this->match(TokenKind::AS)) {
-			Token castTypeTok = this->expect(TokenKind::IDENTIFIER, "Expected target type after 'as'");
-
-			TypeDesc targetType;
-			targetType.type = determineType(castTypeTok);
-			targetType.customTypeName = castTypeTok.getWord();
-
+			TypeDesc targetType = this->parseTypeDesc(false);
 			expr = std::make_unique<CastExpr>(std::move(expr), std::move(targetType));
 			continue;
 		}
@@ -1508,7 +1462,8 @@ ExprPtr Parser::parsePrimary()
 							 tok.getKind(), 
 							 "Unexpected token '" + tok.getWord() + "'"
 							 );
-					 std::cerr << error;
+					 this->failed = true;
+					 printParseError(error);
 					 throw std::runtime_error(error);
 				 }
 	}

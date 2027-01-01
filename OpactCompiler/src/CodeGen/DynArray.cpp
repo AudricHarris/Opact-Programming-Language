@@ -1,7 +1,7 @@
 //==========================================================================//
 //  DynArray.cpp  -  see DynArray.hpp                                       //
 //==========================================================================//
-#include "DynArray.hpp"
+#include "CodeGen/DynArray.hpp"
 
 namespace codegen_detail {
 

@@ -1,6 +1,11 @@
-#include "Lexer.hpp"
+#include "Lexer/Lexer.hpp"
 #include <cstdint>
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
 #include <emmintrin.h>
+#define OPACT_USE_SSE2 1
+#else
+#define OPACT_USE_SSE2 0
+#endif
 #include <iostream>
 #include <vector>
 
@@ -484,6 +489,7 @@ void Lexer::skipWhitespace() {
 
 	scalarSkip();
 
+#if OPACT_USE_SSE2
 	// SSE2: skip 16 bytes at a time when the entire chunk is whitespace.
 	const __m128i thresh = _mm_set1_epi8(0x20);
 	while (p + 16 <= end) {
@@ -515,6 +521,7 @@ void Lexer::skipWhitespace() {
 		}
 		p += 16;
 	}
+#endif
 
 	// Scalar tail — remainder after the last full 16-byte chunk.
 	scalarSkip();
@@ -526,7 +533,7 @@ void Lexer::skipWhitespace() {
 /*--------------*/
 
 Token Lexer::makeToken(TokenKind k, std::string_view spelling) const {
-	return Token(k, spelling, line, col);
+	return Token(k, spelling, static_cast<int>(tokenLine), static_cast<int>(tokenCol));
 }
 
 /*------------------------*/
@@ -541,6 +548,10 @@ std::vector<Token> Lexer::Tokenize() {
 		skipWhitespace();
 		if (pos >= srcLen)
 			break;
+
+		// Remember where this token starts so diagnostics point at the start.
+		tokenLine = line;
+		tokenCol = col;
 
 		char c = src[pos];
 
@@ -678,7 +689,7 @@ std::vector<Token> Lexer::Tokenize() {
 			}
 
 			// Multi-char terminal operator: consume the final character and stop.
-			if (ns >= State::S1_PLUS_PLUS && ns <= State::S13_OR) {
+			if ((ns >= State::S1_PLUS_PLUS && ns <= State::S13_OR) || ns == State::S19_POWER) {
 				lastSignificantState = ns;
 				++pos;
 				++col;

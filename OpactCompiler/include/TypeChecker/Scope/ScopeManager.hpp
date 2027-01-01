@@ -3,7 +3,7 @@
 #include <memory>
 #include <iostream>
 #include "Scope.hpp"
-#include "../Symbol/Symbol.hpp"
+#include "TypeChecker/Symbol/Symbol.hpp"
 
 class ScopeManager {
 	public:

@@ -1,11 +1,11 @@
 //==========================================================================//
 //  Functions.cpp  -  function declaration helpers                          //
 //                                                                          //
-//  declareFunction, declareImportedFunctions, emitDefaultReturn.           //
+//  declareFunction, declareImportedDeclarations, emitDefaultReturn.        //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../DynArray.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/DynArray.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
@@ -35,20 +35,41 @@ llvm::Function* CodeGenerator::declareFunction(FunctionDeclExpr& node) {
 	sign.retUnsigned = !node.returnType.isReference && node.returnType.isUnsignedInteger();
 	fnSigns[name] = std::move(sign);
 
-	// Only `public` functions (and main) are visible to other modules;
-	// everything else gets internal linkage so it cannot be linked from outside.
-	auto linkage = (name == "main" || node.isPublic) ? llvm::Function::ExternalLinkage
+	// Public/exported functions (and main) are visible to other modules;
+	// everything else gets internal linkage.
+	auto linkage = (name == "main" || node.isPublic || node.isExport)
+		? llvm::Function::ExternalLinkage
 		: llvm::Function::InternalLinkage;
 	auto* fnType = llvm::FunctionType::get(ret, params, false);
 	return llvm::Function::Create(fnType, linkage, name, module.get());
 }
 
-void CodeGenerator::declareImportedFunctions(Expression* moduleRoot) {
+// Declares the public/exported structs, enums and functions of an imported
+// module. Struct declarations are split into two steps (opaque first, then
+// bodies) so field order between structs does not matter.
+void CodeGenerator::declareImportedDeclarations(Expression* moduleRoot) {
 	auto* block = dynamic_cast<Block*>(moduleRoot);
 	if (!block) return;
+
+	// 1) Create opaque struct types first.
 	for (auto& e : block->expressions) {
-		auto* f = dynamic_cast<FunctionDeclExpr*>(e.get());
-		if (f && f->isPublic) declareFunction(*f); // declaration only, body lives in the other module
+		auto* s = dynamic_cast<StructDeclExpr*>(e.get());
+		if (s && (s->isPublic || s->isExport) && !structs.count(s->name)) {
+			StructInfo info;
+			info.type = llvm::StructType::create(context, s->name);
+			structs[s->name] = std::move(info);
+		}
+	}
+
+	// 2) Fill in struct bodies, register enums/templates and declare functions.
+	for (auto& e : block->expressions) {
+		if (auto* s = dynamic_cast<StructDeclExpr*>(e.get())) {
+			if (s->isPublic || s->isExport) visit(*s);
+		} else if (auto* en = dynamic_cast<EnumDeclExpr*>(e.get())) {
+			if (en->isPublic || en->isExport) visit(*en);
+		} else if (auto* f = dynamic_cast<FunctionDeclExpr*>(e.get())) {
+			if (f->isPublic || f->isExport) declareFunction(*f);
+		}
 	}
 }
 

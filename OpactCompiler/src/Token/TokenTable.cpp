@@ -1,4 +1,4 @@
-#include "TokenType.hpp"
+#include "Token/TokenType.hpp"
 #include <string>
 
 // This only serves for debugging //

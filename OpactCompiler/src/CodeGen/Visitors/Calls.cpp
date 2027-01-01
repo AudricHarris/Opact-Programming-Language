@@ -3,9 +3,9 @@
 //                                                                          //
 //  User functions first, then builtins (see Builtins/).                    //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../DynArray.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/DynArray.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
@@ -21,9 +21,19 @@ void CodeGenerator::visit(CallExpr& node) {
 			return;
 		}
 		if (auto* targetId = dynamic_cast<IdentifierExpr*>(enumGet->target.get())) {
-			auto eit = enums.find(targetId->name);
-			if (eit != enums.end() && eit->second.storageType) {
-				const EnumInfo& einfo = eit->second;
+			if (enumTemplates_.count(targetId->name) && targetId->typeArgs.empty()) {
+				error("Generic enum '" + targetId->name + "' requires type arguments");
+				return;
+			}
+			const EnumInfo* einfoPtr = nullptr;
+			if (!targetId->typeArgs.empty()) {
+				einfoPtr = getOrInstantiateEnum(targetId->name, targetId->typeArgs);
+			} else {
+				auto eit = enums.find(targetId->name);
+				if (eit != enums.end()) einfoPtr = &eit->second;
+			}
+			if (einfoPtr && einfoPtr->storageType) {
+				const EnumInfo& einfo = *einfoPtr;
 				const EnumVariantInfo* vinfo = findEnumVariant(einfo, enumGet->fieldName);
 				if (!vinfo) {
 					error("Unknown variant '" + enumGet->fieldName + "' for enum '" + targetId->name + "'");

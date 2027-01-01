@@ -1,7 +1,7 @@
 //==========================================================================//
 //  Enums.cpp  -  tagged enums, variant access, match, and switch           //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
+#include "CodeGen/CodeGenerator.hpp"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Instructions.h>
@@ -60,8 +60,101 @@ const CodeGenerator::EnumVariantInfo* CodeGenerator::findEnumVariant(
 	return nullptr;
 }
 
+TypeDesc CodeGenerator::substituteTypeParams(const TypeDesc& desc, const EnumDeclExpr& tmpl,
+		const std::vector<TypeDesc>& args) const {
+	if (desc.type == DataType::Custom && desc.genericArgs.empty()) {
+		for (size_t i = 0; i < tmpl.typeParams.size(); ++i) {
+			if (tmpl.typeParams[i] == desc.customTypeName) {
+				TypeDesc actual = (i < args.size()) ? args[i] : TypeDesc{};
+				if (!desc.dim.empty())
+					actual.dim.insert(actual.dim.end(), desc.dim.begin(), desc.dim.end());
+				if (desc.isReference) {
+					actual.isReference = true;
+					actual.isMutable = desc.isMutable;
+				}
+				return actual;
+			}
+		}
+	}
+	TypeDesc out = desc;
+	out.genericArgs.clear();
+	for (const auto& ga : desc.genericArgs)
+		out.genericArgs.push_back(substituteTypeParams(ga, tmpl, args));
+	return out;
+}
+
+CodeGenerator::EnumInfo* CodeGenerator::getOrInstantiateEnum(const std::string& name,
+		const std::vector<TypeDesc>& args) {
+	auto tit = enumTemplates_.find(name);
+	if (tit == enumTemplates_.end() || !tit->second) {
+		error("Unknown generic enum type '" + name + "'");
+		return nullptr;
+	}
+	const EnumDeclExpr& tmpl = *tit->second;
+	if (args.size() != tmpl.typeParams.size()) {
+		error("Enum '" + name + "' expects " + std::to_string(tmpl.typeParams.size()) +
+			" type argument(s), got " + std::to_string(args.size()));
+		return nullptr;
+	}
+
+	std::string mangled = mangleGenericName(name, args);
+	auto eit = enums.find(mangled);
+	if (eit != enums.end()) return &eit->second;
+
+	if (enumsInstantiating_.count(mangled)) {
+		error("Recursive generic enum instantiation is not supported: " + mangled);
+		return nullptr;
+	}
+	enumsInstantiating_.insert(mangled);
+
+	uint64_t maxPayload = 0;
+	int nextTag = 0;
+	EnumInfo info;
+
+	for (const auto& field : tmpl.fields) {
+		EnumVariantInfo vinfo;
+		vinfo.name = field.name;
+		vinfo.tag = field.explicitValue.value_or(nextTag);
+		nextTag = vinfo.tag + 1;
+
+		uint64_t offset = 0;
+		for (const auto& attr : field.attributes) {
+			TypeDesc sub = substituteTypeParams(attr.type, tmpl, args);
+			llvm::Type* ty = mapType(sub);
+			if (!ty || ty->isVoidTy()) continue;
+
+			uint64_t align = module->getDataLayout().getABITypeAlign(ty).value();
+			uint64_t size = module->getDataLayout().getTypeAllocSize(ty);
+			if (align > 0) offset = ((offset + align - 1) / align) * align;
+			vinfo.payloadTypes.push_back(ty);
+			vinfo.payloadOffsets.push_back(offset);
+			offset += size;
+		}
+		if (offset > maxPayload) maxPayload = offset;
+		info.variants.push_back(std::move(vinfo));
+	}
+
+	info.payloadBytes = maxPayload;
+	llvm::Type* tagTy = builder.getInt32Ty();
+	llvm::Type* payloadSlotTy = llvm::ArrayType::get(builder.getInt8Ty(), maxPayload);
+	info.storageType = llvm::StructType::create(
+			context, { tagTy, payloadSlotTy }, "enum." + mangled);
+
+	enumsInstantiating_.erase(mangled);
+	auto inserted = enums.emplace(mangled, std::move(info));
+	return &inserted.first->second;
+}
+
 void CodeGenerator::visit(EnumDeclExpr& node) {
 	lastValue = nullptr;
+
+	if (node.isGeneric()) {
+		enumTemplates_[node.name] = &node;
+		return;
+	}
+
+	// Already declared by an imported module.
+	if (enums.count(node.name)) return;
 
 	uint64_t maxPayload = 0;
 	int nextTag = 0;
@@ -111,6 +204,10 @@ void CodeGenerator::visit(EnumCreateExpr& node) {
 		return;
 	}
 
+	if (enumTemplates_.count(node.enumName)) {
+		error("Generic enum '" + node.enumName + "' requires type arguments");
+		return;
+	}
 	auto eit = enums.find(node.enumName);
 	if (eit == enums.end() || !eit->second.storageType) {
 		error("Unknown enum type '" + node.enumName + "'");
@@ -184,7 +281,26 @@ void CodeGenerator::visit(EnumGetExpr& node) {
 
 	const EnumInfo* einfo = nullptr;
 	if (auto* id = dynamic_cast<IdentifierExpr*>(node.target.get())) {
-		auto eit = enums.find(id->name);
+		auto eit = (!id->typeArgs.empty())
+			? enums.find(mangleGenericName(id->name, id->typeArgs))
+			: enums.find(id->name);
+		if (eit == enums.end() && !id->typeArgs.empty()) {
+			if (EnumInfo* inst = getOrInstantiateEnum(id->name, id->typeArgs)) {
+				einfo = inst;
+				if (!node.expectedVariant && node.kind == EnumGetKind::NamedField) {
+					if (const EnumVariantInfo* vinfo = findVariant(*einfo, node.fieldName)) {
+						llvm::AllocaInst* enumAlloca = createEntryAlloca(
+								currentFn, einfo->storageType, id->name + "_val");
+						builder.CreateStore(llvm::Constant::getNullValue(einfo->storageType), enumAlloca);
+						llvm::Value* tagPtr = builder.CreateStructGEP(
+								einfo->storageType, enumAlloca, 0, "enum_tag_ptr");
+						builder.CreateStore(builder.getInt32(vinfo->tag), tagPtr);
+						lastValue = enumAlloca;
+						return;
+					}
+				}
+			}
+		}
 		if (eit != enums.end()) {
 			einfo = &eit->second;
 			if (!node.expectedVariant && node.kind == EnumGetKind::NamedField) {

@@ -4,9 +4,9 @@
 //  mapType (language type -> LLVM type), coerce, unify, toBool, getExprType.//
 //  Single place to extend when adding a new primitive type.                //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../DynArray.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/DynArray.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
@@ -32,6 +32,16 @@ llvm::Type* CodeGenerator::mapType(const TypeDesc& d) {
 		case DataType::Ptr:   base = builder.getPtrTy();     break;
 		case DataType::Void:  base = builder.getVoidTy();    break;
 		case DataType::Custom: {
+								   if (!d.genericArgs.empty()) {
+									   EnumInfo* inst = getOrInstantiateEnum(d.customTypeName, d.genericArgs);
+									   if (!inst || !inst->storageType) return nullptr;
+									   base = inst->storageType;
+									   break;
+								   }
+								   if (enumTemplates_.count(d.customTypeName)) {
+									   error("Generic enum '" + d.customTypeName + "' requires type arguments, e.g. " + d.customTypeName + "<i32>");
+									   return nullptr;
+								   }
 								   auto it = structs.find(d.customTypeName);
 								   if (it != structs.end()) { base = it->second.type; break; }
 								   auto eit = enums.find(d.customTypeName);

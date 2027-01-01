@@ -2,8 +2,8 @@
 //  Format.cpp  -  Printf / Println                                         //
 //  Format string with {expr} placeholders -> a single C printf call.       //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <cstdint>
 
 void CodeGenerator::registerFormatBuiltins() {

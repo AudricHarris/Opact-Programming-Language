@@ -1,7 +1,7 @@
 //==========================================================================//
 //  StringUtil.cpp  -  see StringUtil.hpp                                   //
 //==========================================================================//
-#include "StringUtil.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <cctype>
 
 // Expands the escapes the generic unescape() doesn't know, before it runs:

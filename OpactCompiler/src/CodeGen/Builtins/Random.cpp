@@ -1,8 +1,8 @@
 //==========================================================================//
 //  Random.cpp  -  Random() -> f64 in [0, 1)                                //
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <cstdint>
 
 void CodeGenerator::registerRandomBuiltins() {

@@ -69,7 +69,7 @@ Example: `Builtins/Math.cpp` is already wired up; copy it.
 
 1. Create `Builtins/Time.cpp`:
    ```cpp
-   #include "../CodeGenerator.hpp"
+   #include "CodeGen/CodeGenerator.hpp"
 
    void CodeGenerator::registerTimeBuiltins() {
        registerExternal("Time", "time", builder.getInt64Ty(), { builder.getPtrTy() });

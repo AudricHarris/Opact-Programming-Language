@@ -1,6 +1,6 @@
 #pragma once
 #include "Symbol.hpp"
-#include "../Types/StructType.hpp"
+#include "TypeChecker/Types/StructType.hpp"
 #include <iostream>
 
 class StructSymbol : public Symbol {

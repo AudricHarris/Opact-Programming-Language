@@ -13,7 +13,7 @@
 //           Visitors/ForLoop.cpp, Visitors/Structs.cpp                     //
 //==========================================================================//
 
-#include "../Parser/Ast.hpp"
+#include "Parser/Ast.hpp"
 
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/IRBuilder.h"

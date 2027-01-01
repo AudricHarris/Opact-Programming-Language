@@ -1,6 +1,6 @@
 #pragma once
 #include "Symbol.hpp"
-#include "../Types/FunctionType.hpp"
+#include "TypeChecker/Types/FunctionType.hpp"
 
 class FunctionSymbol : public Symbol {
 	public:

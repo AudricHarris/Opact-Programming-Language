@@ -5,7 +5,7 @@
 #ifndef LEXER_H
 #define LEXER_H
 
-#include "../Token/TokenType.hpp"
+#include "Token/TokenType.hpp"
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -30,6 +30,9 @@ class Lexer {
 		size_t pos = 0;
 		size_t line = 1;
 		size_t col = 1;
+		// Start position of the token being built (makeToken uses it).
+		size_t tokenLine = 1;
+		size_t tokenCol = 1;
 
 		void skipWhitespace();
 		Token makeToken(TokenKind k, std::string_view spelling) const;

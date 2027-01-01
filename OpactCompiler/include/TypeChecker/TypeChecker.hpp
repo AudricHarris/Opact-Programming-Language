@@ -1,28 +1,28 @@
 // TypeChecker.hpp
 #pragma once
 #include <fstream>
-#include "../Parser/Ast.hpp"
-#include "Scope/ScopeManager.hpp"
-#include "Types/EnumType.hpp"
-#include "Types/Type.hpp"
-#include "Types/FunctionType.hpp"
-#include "Types/StructType.hpp"
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include "Parser/Ast.hpp"
+#include "TypeChecker/Scope/ScopeManager.hpp"
+#include "TypeChecker/Types/EnumType.hpp"
+#include "TypeChecker/Types/Type.hpp"
+#include "TypeChecker/Types/FunctionType.hpp"
+#include "TypeChecker/Types/StructType.hpp"
 
 class CompilerPipeline;
 
 class TypeChecker : public ASTVisitor {
 public:
 	TypeChecker(CompilerPipeline* pipeline = nullptr, const std::string& filePath = "");
-	
+
 	std::string currentFilePath;
 	bool correctCode = true;
-	// Main entry point (public API unchanged: returns the AST-level TypeDesc)
 	TypeDesc check(Expression& node);
 	void ShowErrorCount();
-	
+
 	// Declares top-level functions first (so they can be called before their
 	// definition), then type checks the whole tree.
 	void initialize(const ExprPtr& m);
@@ -62,11 +62,7 @@ public:
 	void visit(EnumGetExpr& node) override;
 	void visit(MatchExpr& node) override;
 	void visit(SwitchExpr& node) override;
-
-	// Stub out remaining ASTVisitor pure virtuals...
-	void visit(GenericCallExpr& node) override {}
-	void visit(TupleLiteralExpr& node) override {}
-
+	void visit(GenericCallExpr& node) override;
 
 private:
 	struct LocalInfo {
@@ -90,6 +86,11 @@ private:
 	std::unordered_map<std::string, std::unordered_set<std::string>> unsignedFields_;
 	bool currentReturnUnsigned_ = false;
 
+	// Generic enum templates and monomorphized instances.
+	std::unordered_map<std::string, const EnumDeclExpr*> genericEnumTemplates_;
+	std::unordered_map<std::string, std::shared_ptr<EnumType>> instantiatedEnums_;
+	std::unordered_set<std::string> enumsInstantiating_;
+
 	std::shared_ptr<Type> typeOf(Expression& node);
 	std::shared_ptr<Type> fromDesc(const TypeDesc& desc);
 	TypeDesc toDesc(const std::shared_ptr<Type>& type) const;
@@ -99,6 +100,13 @@ private:
 	void declareStructures(const StructDeclExpr& structure);
 	std::shared_ptr<EnumType> buildEnumType(const EnumDeclExpr& enumDecl);
 	void declareEnum(const EnumDeclExpr& enumDecl);
+	void registerGenericEnum(const EnumDeclExpr& enumDecl);
+
+	std::shared_ptr<EnumType> instantiateEnum(const std::string& name,
+	                                          const std::vector<TypeDesc>& args,
+	                                          size_t line, size_t col);
+	TypeDesc substituteTypeParams(const TypeDesc& desc, const EnumDeclExpr& tmpl,
+	                              const std::vector<TypeDesc>& args) const;
 
 	void checkNoNegativeConst(Expression& e, const std::string& what);
 	bool isUnsignedField(const std::string& structName, const std::string& field) const;
@@ -108,7 +116,6 @@ private:
 	void reportError(const std::string& message);
 	bool isWritable(Expression& e);
 	std::shared_ptr<Type> valueTypeOf(Expression& node);
-
 
 	std::string escapingLocal(Expression& e);
 };

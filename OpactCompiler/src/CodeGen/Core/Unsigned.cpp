@@ -3,9 +3,9 @@
 //                                                                          //
 //  Literal parsing, compile-time integer evaluation, negative-value checks.//
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../DynArray.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/DynArray.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>

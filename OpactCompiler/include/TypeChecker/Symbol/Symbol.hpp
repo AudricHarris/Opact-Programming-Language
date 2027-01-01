@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 #include <memory>
-#include "../Types/Type.hpp"
+#include "TypeChecker/Types/Type.hpp"
 
 enum class SymbolKind {
 	Variable,

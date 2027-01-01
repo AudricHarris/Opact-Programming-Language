@@ -14,10 +14,12 @@ struct EnumVariantInfo {
 
 class EnumType : public Type {
 public:
-	explicit EnumType(std::string name) : name_(std::move(name)) {}
+	explicit EnumType(std::string name, std::string baseName = "")
+		: name_(std::move(name)), baseName_(baseName.empty() ? name_ : std::move(baseName)) {}
 
 	TypeKind getKind() const override { return TypeKind::Enum; }
 	const std::string& getName() const { return name_; }
+	const std::string& getBaseName() const { return baseName_; }
 
 	void addVariant(std::string variantName, int discriminant, std::vector<StructField> payload = {}) {
 		size_t idx = variants_.size();
@@ -50,6 +52,7 @@ public:
 
 private:
 	std::string name_;
+	std::string baseName_;
 	std::vector<EnumVariantInfo> variants_;
 	std::unordered_map<std::string, size_t> indexByName_;
 };

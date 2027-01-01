@@ -4,9 +4,9 @@
 //  Constructor, error reporting, emit() / emitRef() entry points, variable lookup.//
 //  Everything else lives in a topic file (see CodeGen/docs/ADDING_FEATURES.md).//
 //==========================================================================//
-#include "../CodeGenerator.hpp"
-#include "../DynArray.hpp"
-#include "../StringUtil.hpp"
+#include "CodeGen/CodeGenerator.hpp"
+#include "CodeGen/DynArray.hpp"
+#include "CodeGen/StringUtil.hpp"
 #include <llvm/IR/Instructions.h>
 #include <algorithm>
 #include <cstdint>
@@ -43,6 +43,11 @@ llvm::Value* CodeGenerator::emitRef(Expression* e) {
 			return builder.CreateLoad(builder.getPtrTy(), var->addr, id->name + "_ref");
 	}
 	return emit(e);
+}
+
+void CodeGenerator::visit(GenericCallExpr&) {
+	error("Generic function calls are not supported yet");
+	lastValue = nullptr;
 }
 
 CodeGenerator::VarInfo* CodeGenerator::lookupVar(const std::string& name) {

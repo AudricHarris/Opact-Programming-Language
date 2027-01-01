@@ -1,6 +1,6 @@
 #pragma once
 #include "Symbol.hpp"
-#include "../Types/EnumType.hpp"
+#include "TypeChecker/Types/EnumType.hpp"
 #include <memory>
 #include <string>
 #include <utility>
