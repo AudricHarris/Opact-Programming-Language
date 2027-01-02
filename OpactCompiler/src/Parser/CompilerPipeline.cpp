@@ -11,6 +11,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -50,19 +51,113 @@ std::vector<std::string> depToLinkFlags(const std::string& dep) {
 	return {"-l" + dep};
 }
 
+std::string stripProjectComments(const std::string& src) {
+	std::string out;
+	out.reserve(src.size());
+	for (size_t i = 0; i < src.size(); ) {
+		if (i + 1 < src.size() && src[i] == '/' && src[i + 1] == '/') {
+			while (i < src.size() && src[i] != '\n') ++i;
+		} else if (i + 1 < src.size() && src[i] == '/' && src[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+			if (i + 1 < src.size()) i += 2;
+		} else if (src[i] == '#') {
+			while (i < src.size() && src[i] != '\n') ++i;
+		} else {
+			out.push_back(src[i++]);
+		}
+	}
+	return out;
+}
+
+// Reads entries of the `dependencies { name = "..."; }` block.
+// Returns false when the file has no dependencies block (old format).
+bool parseProjectDependencies(const std::string& src, std::vector<std::string>& systemDeps) {
+	size_t pos = src.find("dependencies");
+	if (pos == std::string::npos) return false;
+	if (pos > 0 && (std::isalnum(static_cast<unsigned char>(src[pos - 1])) || src[pos - 1] == '_'))
+		return false;
+	size_t after = pos + std::string("dependencies").size();
+	if (after < src.size() && (std::isalnum(static_cast<unsigned char>(src[after])) || src[after] == '_'))
+		return false;
+
+	size_t open = src.find('{', after);
+	if (open == std::string::npos) return false;
+	int depth = 0;
+	size_t end = open;
+	for (; end < src.size(); ++end) {
+		if (src[end] == '{') ++depth;
+		else if (src[end] == '}') {
+			--depth;
+			if (depth == 0) break;
+		}
+	}
+	if (depth != 0) return false;
+
+	std::string block = src.substr(open + 1, end - open - 1);
+	size_t i = 0;
+	auto skipWs = [&]() {
+		while (i < block.size() && std::isspace(static_cast<unsigned char>(block[i]))) ++i;
+	};
+
+	while (i < block.size()) {
+		skipWs();
+		if (i >= block.size()) break;
+		if (block[i] == ';') { ++i; continue; }
+		if (block[i] == '{') {
+			// Skip a nested group such as package { ... } for now.
+			int d = 0;
+			while (i < block.size()) {
+				if (block[i] == '{') ++d;
+				else if (block[i] == '}') { --d; if (d == 0) { ++i; break; } }
+				++i;
+			}
+			continue;
+		}
+		if (!std::isalpha(static_cast<unsigned char>(block[i])) && block[i] != '_') { ++i; continue; }
+		size_t nameStart = i;
+		while (i < block.size() && (std::isalnum(static_cast<unsigned char>(block[i])) || block[i] == '_')) ++i;
+		std::string name = block.substr(nameStart, i - nameStart);
+		skipWs();
+		if (i >= block.size() || block[i] != '=') continue;
+		++i;
+		skipWs();
+		if (i >= block.size() || block[i] != '"') continue;
+		++i;
+		size_t valStart = i;
+		while (i < block.size() && block[i] != '"') ++i;
+		std::string value = block.substr(valStart, i - valStart);
+		if (i < block.size()) ++i;
+		// Only system dependencies are supported for now. Package
+		// dependencies will be fetched later.
+		if (value == "system") systemDeps.push_back(name);
+	}
+	return true;
+}
+
 std::vector<std::string> loadProjectDepFlags(const std::string& sourceFilePath) {
 	fs::path opmPath = fs::path(sourceFilePath).parent_path() / "Project.opm";
 	std::ifstream in(opmPath);
 	if (!in.is_open()) return {};
 
-	std::vector<std::string> flags;
-	std::string line;
-	while (std::getline(in, line)) {
-		std::string dep = trimLine(line);
-		if (dep.empty() || dep[0] == '#' ||
-			(dep.size() >= 2 && dep[0] == '/' && dep[1] == '/')) {
-			continue;
+	std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	std::string clean = stripProjectComments(content);
+
+	std::vector<std::string> deps;
+	if (!parseProjectDependencies(clean, deps)) {
+		// Old format: one dependency name per line.
+		size_t start = 0;
+		while (start <= clean.size()) {
+			size_t nl = clean.find('\n', start);
+			std::string dep = trimLine(clean.substr(start, nl == std::string::npos ? std::string::npos : nl - start));
+			if (!dep.empty()) deps.push_back(dep);
+			if (nl == std::string::npos) break;
+			start = nl + 1;
 		}
+	}
+
+	std::vector<std::string> flags;
+	for (const auto& dep : deps) {
 		auto extra = depToLinkFlags(dep);
 		flags.insert(flags.end(), extra.begin(), extra.end());
 	}
@@ -461,9 +556,21 @@ void CompilerPipeline::runTypeCheckingPass() {
 		CodeGenerator codegen(path, llvmContext);
 
 		// Make the public functions and types of imported modules usable.
+		// Visit transitive imports too, dependencies first, so types used in
+		// an imported module's public API are declared before it.
+		std::unordered_set<std::string> declaredImports;
+		std::function<void(const std::string&, const std::string&)> declareImports =
+			[&](const std::string& ownerPath, const std::string& imp) {
+				std::string depPath = resolveImportPath(imp, ownerPath);
+				if (!declaredImports.insert(depPath).second) return;
+				const Module* dep = getModuleByPath(depPath);
+				if (!dep || !dep->astRoot) return;
+				for (const auto& sub : dep->modulePath)
+					declareImports(depPath, sub);
+				codegen.declareImportedDeclarations(dep->astRoot.get());
+			};
 		for (const auto& imp : module.modulePath) {
-			const Module* dep = getModuleByPath(resolveImportPath(imp, path));
-			if (dep && dep->astRoot) codegen.declareImportedDeclarations(dep->astRoot.get());
+			declareImports(path, imp);
 		}
 
 		module.astRoot->accept(codegen);

@@ -60,6 +60,12 @@ enum Option<T>
 
 // -- TRAITS -- //
 
+type Object
+{
+	Vec3 position;
+	Vec3 rotation;
+}
+
 trait Updatable
 {
 	// Default rule: self is read-only unless &mut is specified
@@ -69,31 +75,15 @@ trait Updatable
 
 // -- CLASS (REFERENCE TYPE / IDENTITY OBJECT) -- //
 
-class Player
+struct Player : Object // Doesn't complain bc transform has position and rotation
 {
-	embed Transform;
-	embed Xp as { val -> xpValue };
+	private embed Transform; // Flattens so that Player has attributes of the struct before also methods
+	private embed Xp as { val -> public xpValue }; // You can overide names and visibility which can be confusing so I trust the dev to not mess up
 
 	Health health;
 	bool isAlive = true;
 
-	static fn Create() -> Option<Player>
-	{
-		if (RandomInt(1, 5) == 1)
-			return Option::None;
-
-		Player p = new Player
-		{
-			position = {1.0, 1.0, 1.0},
-			rotation = {0.0, 0.0, 0.0},
-			speed = 6.5,
-			xpValue = 20
-		};
-
-		return Option::Some(p);
-	}
-
-	fn TakeDamage(&mut Self self, f32 amount)
+	mut fn TakeDamage(self, f32 amount)
 	{
 		self.health.value -= amount;
 
@@ -101,7 +91,7 @@ class Player
 			self.isAlive = false;
 	}
 
-	fn WillDie(&Self self, f32 amount) -> bool
+	fn WillDie(f32 amount) -> bool
 	{
 		f32 predicted = self.health.value - amount;
 		return predicted <= 0.0;
@@ -110,7 +100,7 @@ class Player
 
 impl Player : Updatable
 {
-	fn Update(&mut Self self, f32 dt)
+	mut fn Update(f32 dt)
 	{
 		self.position.x += self.speed * dt;
 		self.health.value -= 0.1 * dt;

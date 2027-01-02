@@ -23,6 +23,10 @@ void CodeGenerator::visit(Block& node) {
 	// At module level: register structs and function prototypes first so
 	// declaration order does not matter.
 	if (!currentFn) {
+		// Register traits first so trait types and vtables are known.
+		for (auto& e : node.expressions) {
+			if (auto* t = dynamic_cast<TraitDeclExpr*>(e.get())) registerTrait(*t);
+		}
 		for (auto& e : node.expressions) {
 			if (auto* s = dynamic_cast<StructDeclExpr*>(e.get())) {
 				if (s->isGeneric()) {
@@ -33,6 +37,9 @@ void CodeGenerator::visit(Block& node) {
 					structs[s->name] = std::move(info);
 				}
 			}
+		}
+		for (auto& e : node.expressions) {
+			if (auto* im = dynamic_cast<ImplDeclExpr*>(e.get())) registerTraitImpl(*im);
 		}
 		for (auto& e : node.expressions) {
 			if (auto* f = dynamic_cast<FunctionDeclExpr*>(e.get())) {

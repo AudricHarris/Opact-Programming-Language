@@ -114,6 +114,15 @@ private:
 	std::unordered_map<std::string, const StructDeclExpr*> structDecls_;
 	std::unordered_map<std::string, const TypeDeclExpr*> typeDecls_;
 	std::unordered_map<std::string, const TraitDeclExpr*> traits_;
+	// Trait name -> names of non-generic structures that implement it.
+	std::unordered_map<std::string, std::unordered_set<std::string>> traitImpls_;
+
+	// Imported modules already processed in this module.
+	std::unordered_set<const ImportExpr*> processedImports_;
+	std::unordered_set<std::string> importStack_;
+	void importModuleSymbols(const std::string& targetPath,
+	                         const std::vector<std::string>* importedSymbols,
+	                         bool isSelective, size_t line, size_t col);
 
 	std::shared_ptr<Type> typeOf(Expression& node);
 	std::shared_ptr<Type> fromDesc(const TypeDesc& desc);
@@ -149,12 +158,16 @@ private:
 	void checkFormatString(CallExpr& node, const std::string& fnName);
 	bool isWritable(Expression& e);
 	std::shared_ptr<Type> valueTypeOf(Expression& node);
+	bool isTypeCompatible(const std::shared_ptr<Type>& expected, const Type* actual);
 
 	void declareStructMethods(const std::string& structName, const StructDeclExpr& decl,
 	                          const std::vector<TypeDesc>& args, bool queueBody = true);
 	void checkPendingMethods(const std::string& structName);
 	void checkStructConformance(const StructDeclExpr& decl);
 	void checkTraitImpl(const ImplDeclExpr& node);
+	void registerTraitImplTarget(const std::string& traitName, const std::string& targetName,
+	                             const std::vector<TypeDesc>& targetArgs);
+	bool isTraitFreeTypeName(const std::string& name) const;
 	bool isConstRoot(Expression& e);
 	bool inferTypeArgs(const FunctionDeclExpr& tmpl,
 	                   const std::vector<std::shared_ptr<Type>>& argTypes,

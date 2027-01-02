@@ -95,6 +95,10 @@ void CodeGenerator::visit(CallExpr& node) {
 		if (auto* objId = dynamic_cast<IdentifierExpr*>(ma->object.get())) {
 			VarInfo* var = lookupVar(objId->name);
 			if (!var) { error("Undefined variable '" + objId->name + "'"); return; }
+			if (!var->traitName.empty()) {
+				lastValue = emitTraitMethodCall(var->traitName, ma->memberName, var->addr, node);
+				return;
+			}
 			structTy = var->structType ? var->structType : llvm::dyn_cast<llvm::StructType>(var->type);
 			if (var->pointee) {
 				objPtr = builder.CreateLoad(builder.getPtrTy(), var->addr, objId->name + "_ref");

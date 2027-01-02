@@ -15,9 +15,16 @@ void CodeGenerator::visit(VarDeclExpr& node) {
 	if (!currentFn) { error("Variable '" + name + "' declared outside of a function"); return; }
 
 	bool isUnsigned = node.type.isUnsignedInteger();
+	const std::string traitVar = traitNameForDesc(node.type);
+	const bool isTraitVar = !traitVar.empty() && traits_.count(traitVar) > 0;
 
 	llvm::Value* init = nullptr;
-	if (node.expr) {
+	if (isTraitVar && node.expr) {
+		llvm::Value* raw = emit(node.expr.get());
+		if (!raw) { lastValue = nullptr; return; }
+		init = emitTraitValue(raw, traitVar);
+		if (!init) { lastValue = nullptr; return; }
+	} else if (node.expr) {
 		if (node.type.isReference) {
 			init = emitRef(node.expr.get());
 		} else if (isUnsigned) {
@@ -69,6 +76,7 @@ void CodeGenerator::visit(VarDeclExpr& node) {
 	if (pointee && pointee->isStructTy()) pointee = nullptr;
 
 	scopes.back()[name] = { slot, ty, st, pointee, isUnsigned };
+	if (isTraitVar) scopes.back()[name].traitName = traitVar;
 	lastValue = initVal;
 }
 

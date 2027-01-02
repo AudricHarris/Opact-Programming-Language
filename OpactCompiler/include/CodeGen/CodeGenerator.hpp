@@ -25,6 +25,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Verifier.h"
 #include <llvm/IR/DerivedTypes.h>
 
@@ -132,6 +133,7 @@ private:
 		llvm::Type* pointee = nullptr; // set for references to non-struct types (what the pointer points at)
 		bool isUnsigned = false;
 		llvm::Value* ownedSlot = nullptr; // heap slot currently owned by this variable
+		std::string traitName; // set when the variable has a trait type
 	};
 
 
@@ -252,6 +254,23 @@ private:
 	void registerStructMethodTemplates(const std::string& structName, const StructDeclExpr& decl,
 	                                   const std::vector<TypeDesc>& args);
 	void ensureStructMethod(const std::string& structName, const std::string& methodName);
+
+	// Traits: trait values are { data pointer, vtable pointer }.
+	struct TraitInfo {
+		const TraitDeclExpr* decl = nullptr;
+		llvm::StructType* type = nullptr;
+	};
+	std::unordered_map<std::string, TraitInfo> traits_;
+	std::unordered_map<std::string, std::unordered_set<std::string>> traitImpls_;
+	std::unordered_map<std::string, llvm::GlobalVariable*> traitVtables_;
+	void registerTrait(const TraitDeclExpr& decl);
+	void registerTraitImpl(const ImplDeclExpr& decl);
+	std::string traitNameForDesc(const TypeDesc& d) const;
+	llvm::StructType* getTraitType(const std::string& name);
+	llvm::GlobalVariable* getTraitVtable(const std::string& traitName, const std::string& structName);
+	llvm::Value* emitTraitValue(llvm::Value* raw, const std::string& traitName);
+	llvm::Value* emitTraitMethodCall(const std::string& traitName, const std::string& methodName,
+	                                 llvm::Value* objPtr, CallExpr& node);
 
 	//----------------------------------------------------------------------//
 	//  State                                                               //

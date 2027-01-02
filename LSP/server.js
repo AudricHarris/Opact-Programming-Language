@@ -16,11 +16,11 @@ const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 
 const KEYWORDS = [
-  'if', 'else', 'for', 'while', 'range', 'yield', 'return', 'match', 'new',
+  'if', 'else', 'for', 'while', 'range', 'yield', 'return', 'match', 'switch', 'case', 'default', 'new',
   'export', 'import', 'static', 'self', 'Sequential', 'as',
   'true', 'false', 'public', 'private', 'protected',
   'const', 'class', 'implement', 'impl', 'struct', 'extern',
-  'embed', 'fn', 'mut', 'enum', 'sum', 'let', 'trait', 'project', 'dependencies',
+  'embed', 'fn', 'mut', 'enum', 'sum', 'let', 'trait', 'type', 'project', 'dependencies',
   'continue', 'break', 'loop'
 ];
 
@@ -79,6 +79,10 @@ const SNIPPETS = {
   },
   'match': {
     insert: 'match (${1:value})\n{\n\t${2:Pattern} => ${3:expression}\n}',
+    doc: 'Pattern match',
+  },
+  'switch': {
+    insert: 'switch (${1:value})\n{\n\t${2:case n :} => ${3:expression}\n}',
     doc: 'Pattern match',
   },
   'while': {

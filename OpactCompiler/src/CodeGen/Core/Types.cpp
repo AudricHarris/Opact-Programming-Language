@@ -32,6 +32,10 @@ llvm::Type* CodeGenerator::mapType(const TypeDesc& d) {
 		case DataType::Ptr:   base = builder.getPtrTy();     break;
 		case DataType::Void:  base = builder.getVoidTy();    break;
 		case DataType::Custom: {
+								   if (d.genericArgs.empty() && traits_.count(d.customTypeName)) {
+									   base = getTraitType(d.customTypeName);
+									   break;
+								   }
 								   if (!d.genericArgs.empty()) {
 									   if (structTemplates_.count(d.customTypeName)) {
 										   StructInfo* inst = getOrInstantiateStruct(d.customTypeName, d.genericArgs);

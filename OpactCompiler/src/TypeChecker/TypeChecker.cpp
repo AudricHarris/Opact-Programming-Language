@@ -816,6 +816,16 @@ void TypeChecker::declareStructures(const StructDeclExpr& structures) {
 void TypeChecker::initialize(const ExprPtr& m) {
 	if (!m) return;
 
+	// Visit imports first so imported types are in scope for top-level
+	// declarations (function signatures, struct fields).
+	if (auto* topBlock = dynamic_cast<Block*>(m.get())) {
+		for (const auto& expr : topBlock->expressions) {
+			if (auto* imp = dynamic_cast<ImportExpr*>(expr.get())) {
+				visit(*imp);
+			}
+		}
+	}
+
 	auto registerTopLevel = [&](auto& self, Expression* node) -> void {
 		if (!node) return;
 		if (auto* block = dynamic_cast<Block*>(node)) {
@@ -832,6 +842,16 @@ void TypeChecker::initialize(const ExprPtr& m) {
 			this->typeDecls_[typeObj->name] = typeObj;
 		} else if (auto* traitObj = dynamic_cast<TraitDeclExpr*>(node)) {
 			this->traits_[traitObj->name] = traitObj;
+			// A trait name is also a type name for trait-typed variables.
+			if (!scopeManager.lookup(traitObj->name)) {
+				auto sym = std::make_shared<StructSymbol>(traitObj->name,
+					std::make_shared<StructType>(traitObj->name));
+				scopeManager.declare(traitObj->name, sym);
+			}
+		} else if (auto* implObj = dynamic_cast<ImplDeclExpr*>(node)) {
+			if (implObj->targetArgs.empty()) {
+				this->traitImpls_[implObj->traitName].insert(implObj->targetName);
+			}
 		}
 	};
 
@@ -1127,6 +1147,7 @@ void TypeChecker::checkTraitImpl(const ImplDeclExpr& node) {
 		reportError(node.line, node.col, "Unknown type '" + node.targetName + "' in impl");
 		return;
 	}
+	registerTraitImplTarget(node.traitName, node.targetName, node.targetArgs);
 
 	auto nonSelfParams = [](const FunctionDeclExpr& fn) {
 		std::vector<TypeDesc> out;
@@ -1182,6 +1203,39 @@ void TypeChecker::checkTraitImpl(const ImplDeclExpr& node) {
 				node.traitName + "'");
 		}
 	}
+}
+
+void TypeChecker::registerTraitImplTarget(const std::string& traitName, const std::string& targetName,
+		const std::vector<TypeDesc>& targetArgs) {
+	if (targetArgs.empty()) {
+		traitImpls_[traitName].insert(targetName);
+		return;
+	}
+	auto git = genericStructTemplates_.find(targetName);
+	if (git != genericStructTemplates_.end() && git->second &&
+			git->second->typeParams.size() == targetArgs.size()) {
+		bool allParams = true;
+		for (size_t i = 0; i < targetArgs.size(); ++i) {
+			const auto& a = targetArgs[i];
+			if (a.type != DataType::Custom || !a.genericArgs.empty() || !a.dim.empty() ||
+				a.isReference || a.customTypeName != git->second->typeParams[i]) {
+				allParams = false;
+				break;
+			}
+		}
+		if (allParams) {
+			traitImpls_[traitName].insert(targetName);
+			return;
+		}
+	}
+	traitImpls_[traitName].insert(mangleGenericName(targetName, targetArgs));
+}
+
+bool TypeChecker::isTraitFreeTypeName(const std::string& name) const {
+	if (name.empty()) return false;
+	if (genericStructTemplates_.count(name) || genericEnumTemplates_.count(name)) return false;
+	if (structDecls_.count(name) || typeDecls_.count(name) || traits_.count(name)) return false;
+	return !scopeManager.lookup(name);
 }
 
 bool TypeChecker::isConstRoot(Expression& e) {
@@ -1328,7 +1382,7 @@ void TypeChecker::visit(MemberAccessExpr &node)
 	currentType = field->type;
 }
 
-bool isTypeCompatible(const std::shared_ptr<Type>& expected, const Type* actual) {
+bool TypeChecker::isTypeCompatible(const std::shared_ptr<Type>& expected, const Type* actual) {
 	if (!expected || !actual) return false;
 
 	if (expected->getKind() == TypeKind::Reference && actual->getKind() == TypeKind::Reference) {
@@ -1337,6 +1391,21 @@ bool isTypeCompatible(const std::shared_ptr<Type>& expected, const Type* actual)
 
 		if (!expRef->getInnerType()->equals(actRef->getInnerType().get())) return false;
 		return !expRef->isMutable() || actRef->isMutable();
+	}
+	if (expected->getKind() == TypeKind::Struct && actual->getKind() == TypeKind::Struct) {
+		auto* expStruct = static_cast<const StructType*>(expected.get());
+		auto* actStruct = static_cast<const StructType*>(actual);
+		if (expStruct->getName() == actStruct->getName()) return true;
+		// A trait type accepts any structure that has an impl for it.
+		auto traitIt = traits_.find(expStruct->getName());
+		if (traitIt != traits_.end()) {
+			auto implIt = traitImpls_.find(expStruct->getName());
+			if (implIt == traitImpls_.end()) return false;
+			// Generic impls are stored by base name; concrete impls by name.
+			return implIt->second.count(actStruct->getName()) > 0 ||
+				implIt->second.count(actStruct->getBaseName()) > 0;
+		}
+		return false;
 	}
 	return expected->equals(actual);
 }
@@ -1914,6 +1983,91 @@ void TypeChecker::visit(CallExpr& node) {
 		auto baseType = stripRef(objType);
 		if (baseType->getKind() == TypeKind::Struct) {
 			auto* st = static_cast<StructType*>(baseType.get());
+			auto traitIt = traits_.find(st->getName());
+			if (traitIt != traits_.end()) {
+				const FunctionDeclExpr* method = nullptr;
+				for (const auto& m : traitIt->second->methods) {
+					auto* f = dynamic_cast<FunctionDeclExpr*>(m.get());
+					if (f && f->name == ma->memberName) { method = f; break; }
+				}
+				if (!method) {
+					reportError(node.line, node.col,
+						"Trait '" + st->getName() + "' has no method named '" + ma->memberName + "'");
+					currentType = prim(BuiltinType::Void);
+					return;
+				}
+				if (method->hasMutableSelf() && !isWritable(*ma->object)) {
+					reportError(node.line, node.col,
+						"Cannot call mutable method '" + ma->memberName +
+						"' on a const value or an immutable reference");
+				}
+				std::vector<TypeDesc> params;
+				for (const auto& p : method->params) {
+					if (p.name == "self") continue;
+					params.push_back(p.type);
+				}
+				auto customNameOf = [](const TypeDesc& d) -> std::string {
+					std::string n = d.customTypeName;
+					if (n.empty() && d.customName) n = tokenText(*d.customName);
+					return n;
+				};
+				auto hasFreeType = [&](auto&& self, const TypeDesc& d) -> bool {
+					if (d.type == DataType::Custom) {
+						if (d.genericArgs.empty()) return isTraitFreeTypeName(customNameOf(d));
+						for (const auto& ga : d.genericArgs) if (self(self, ga)) return true;
+					}
+					return false;
+				};
+				auto descPatternMatch = [&](auto&& self, const TypeDesc& p, const TypeDesc& a) -> bool {
+					if (p.isReference != a.isReference) return false;
+					if (p.isReference && p.isMutable && !a.isMutable) return false;
+					// A free type parameter (for example T in Box<T>) matches any type.
+					if (p.type == DataType::Custom && p.genericArgs.empty() &&
+							isTraitFreeTypeName(customNameOf(p))) return true;
+					if (p.type != a.type) return false;
+					if (p.dim.size() != a.dim.size()) return false;
+					if (p.type == DataType::Custom) {
+						if (p.genericArgs.empty()) {
+							if (customNameOf(p) != customNameOf(a)) return false;
+							return a.genericArgs.empty();
+						}
+						if (customNameOf(p) != customNameOf(a)) return false;
+						if (p.genericArgs.size() != a.genericArgs.size()) return false;
+						for (size_t k = 0; k < p.genericArgs.size(); ++k)
+							if (!self(self, p.genericArgs[k], a.genericArgs[k])) return false;
+					}
+					return true;
+				};
+				if (params.size() != node.arguments.size()) {
+					reportError(node.line, node.col, "Expected " + std::to_string(params.size()) +
+						" argument(s) but got " + std::to_string(node.arguments.size()));
+				} else {
+					for (size_t i = 0; i < params.size(); ++i) {
+						if (!node.arguments[i]) continue;
+						auto argType = typeOf(*node.arguments[i]);
+						if (hasFreeType(hasFreeType, params[i])) {
+							auto argDesc = toDesc(argType);
+							if (!descPatternMatch(descPatternMatch, params[i], argDesc)) {
+								reportError(node.line, node.col, "Argument " + std::to_string(i + 1) +
+									": expected " + typeDescKey(params[i]) + " but got " + argType->toString());
+							}
+							continue;
+						}
+						auto expected = fromDesc(params[i]);
+						auto actual = isRefType(expected) ? argType : stripRef(argType);
+						if (!isTypeCompatible(expected, actual.get())) {
+							reportError(node.line, node.col, "Argument " + std::to_string(i + 1) +
+								": expected " + expected->toString() + " but got " + argType->toString());
+						}
+					}
+				}
+				if (hasFreeType(hasFreeType, method->returnType)) {
+					currentType = prim(BuiltinType::Void);
+				} else {
+					currentType = fromDesc(method->returnType);
+				}
+				return;
+			}
 			auto mit = methodNames_.find(st->getName());
 			if (mit == methodNames_.end() || !mit->second.count(ma->memberName)) {
 				reportError(node.line, node.col,
@@ -2359,8 +2513,115 @@ void TypeChecker::visit(LoopExpr& node) {
 	currentType = prim(BuiltinType::Void);
 }
 
+void TypeChecker::importModuleSymbols(const std::string& targetPath,
+		const std::vector<std::string>* importedSymbols, bool isSelective,
+		size_t line, size_t col) {
+	if (!pipeline) return;
+	const Module* importedModule = this->pipeline->getModuleByPath(targetPath);
+	if (!importedModule || !importedModule->astRoot) {
+		if (line > 0) reportError(line, col, "Could not resolve imported module: " + targetPath);
+		return;
+	}
+	if (!importStack_.insert(targetPath).second) return;
+
+	auto* block = dynamic_cast<Block*>(importedModule->astRoot.get());
+	if (!block) {
+		importStack_.erase(targetPath);
+		return;
+	}
+
+	// Load the imports of the imported module first, so types used in its
+	// public signatures are in scope.
+	for (const auto& expr : block->expressions) {
+		auto* sub = dynamic_cast<ImportExpr*>(expr.get());
+		if (!sub) continue;
+		std::string subPath;
+		for (const auto& seg : sub->path.segments) subPath.append(seg + "/");
+		if (!subPath.empty()) subPath.erase(subPath.size() - 1);
+		subPath.append(".op");
+		fs::path target(subPath);
+		if (target.is_relative()) {
+			fs::path parentDir = fs::path(targetPath).parent_path();
+			target = (parentDir / target).lexically_normal();
+		}
+		importModuleSymbols(target.string(), &sub->importedSymbols, sub->isSelectiveImport, 0, 0);
+	}
+
+	auto isSelected = [&](const std::string& name) {
+		if (!isSelective || !importedSymbols) return true;
+		return std::find(importedSymbols->begin(), importedSymbols->end(), name) != importedSymbols->end();
+	};
+
+	for (const auto& expr : block->expressions) {
+		if (auto* fn = dynamic_cast<FunctionDeclExpr*>(expr.get())) {
+			if (fn->isPublic || fn->isExport) {
+				if (!isSelected(fn->name)) continue;
+
+				if (fn->isGeneric()) {
+					registerGenericFunction(*fn);
+				} else {
+					auto fnType = buildFunctionType(*fn);
+					auto sym = std::make_shared<FunctionSymbol>(fn->name, fnType);
+					scopeManager.declare(fn->name, sym);
+				}
+			}
+		}
+		else if (auto* structure = dynamic_cast<StructDeclExpr*>(expr.get())) {
+			if (structure->isPublic || structure->isExport) {
+				if (!isSelected(structure->name)) continue;
+
+				if (structure->isGeneric()) {
+					registerGenericStruct(*structure);
+				} else {
+					auto structType = buildStructureType(*structure);
+					auto sym = std::make_shared<StructSymbol>(structure->name, structType);
+					scopeManager.declare(structure->name, sym);
+					structDecls_[structure->name] = structure;
+					if (!structure->methods.empty())
+						declareStructMethods(structure->name, *structure, {}, false);
+				}
+			}
+		}
+		else if (auto* typeDecl = dynamic_cast<TypeDeclExpr*>(expr.get())) {
+			if (typeDecl->isPublic) {
+				if (!isSelected(typeDecl->name)) continue;
+				typeDecls_[typeDecl->name] = typeDecl;
+			}
+		}
+		else if (auto* traitDecl = dynamic_cast<TraitDeclExpr*>(expr.get())) {
+			if (traitDecl->isPublic) {
+				if (!isSelected(traitDecl->name)) continue;
+				traits_[traitDecl->name] = traitDecl;
+				if (!scopeManager.lookup(traitDecl->name)) {
+					auto sym = std::make_shared<StructSymbol>(traitDecl->name,
+						std::make_shared<StructType>(traitDecl->name));
+					scopeManager.declare(traitDecl->name, sym);
+				}
+			}
+		}
+		else if (auto* enumDecl = dynamic_cast<EnumDeclExpr*>(expr.get())) {
+			if (enumDecl->isPublic || enumDecl->isExport) {
+				if (!isSelected(enumDecl->name)) continue;
+
+				if (enumDecl->isGeneric()) {
+					registerGenericEnum(*enumDecl);
+				} else {
+					auto sym = std::make_shared<EnumSymbol>(enumDecl->name, buildEnumType(*enumDecl));
+					scopeManager.declare(enumDecl->name, sym);
+				}
+			}
+		}
+	}
+
+	importStack_.erase(targetPath);
+}
+
 void TypeChecker::visit(ImportExpr& node) {
 	if (!pipeline) {
+		currentType = prim(BuiltinType::Void);
+		return;
+	}
+	if (!processedImports_.insert(&node).second) {
 		currentType = prim(BuiltinType::Void);
 		return;
 	}
@@ -2378,70 +2639,7 @@ void TypeChecker::visit(ImportExpr& node) {
 		targetPath = (parentDir / targetPath).lexically_normal();
 	}
 
-	const Module* importedModule = this->pipeline->getModuleByPath(targetPath.string());
-	if (!importedModule || !importedModule->astRoot) {
-		reportError(node.line, node.col, "Could not resolve imported module: " + targetPath.string());
-		currentType = prim(BuiltinType::Void);
-		return;
-	}
-	if (auto* block = dynamic_cast<Block*>(importedModule->astRoot.get())) {
-		for (const auto& expr : block->expressions) {
-			if (auto* fn = dynamic_cast<FunctionDeclExpr*>(expr.get())) {
-				if (fn->isPublic || fn->isExport) {
-					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), fn->name) != node.importedSymbols.end())) continue;
-
-					if (fn->isGeneric()) {
-						registerGenericFunction(*fn);
-					} else {
-						auto fnType = buildFunctionType(*fn);
-						auto sym = std::make_shared<FunctionSymbol>(fn->name, fnType);
-						scopeManager.declare(fn->name, sym);
-					}
-				}
-			}
-			else if (auto* structure = dynamic_cast<StructDeclExpr*>(expr.get())) {
-				if (structure->isPublic || structure->isExport) {
-					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), structure->name) != node.importedSymbols.end())) continue;
-
-					if (structure->isGeneric()) {
-						registerGenericStruct(*structure);
-					} else {
-						auto structType = buildStructureType(*structure);
-						auto sym = std::make_shared<StructSymbol>(structure->name, structType);
-						scopeManager.declare(structure->name, sym);
-						structDecls_[structure->name] = structure;
-						if (!structure->methods.empty())
-							declareStructMethods(structure->name, *structure, {}, false);
-					}
-				}
-			}
-			else if (auto* typeDecl = dynamic_cast<TypeDeclExpr*>(expr.get())) {
-				if (typeDecl->isPublic) {
-					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), typeDecl->name) != node.importedSymbols.end())) continue;
-					typeDecls_[typeDecl->name] = typeDecl;
-				}
-			}
-			else if (auto* traitDecl = dynamic_cast<TraitDeclExpr*>(expr.get())) {
-				if (traitDecl->isPublic) {
-					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), traitDecl->name) != node.importedSymbols.end())) continue;
-					traits_[traitDecl->name] = traitDecl;
-				}
-			}
-			else if (auto* enumDecl = dynamic_cast<EnumDeclExpr*>(expr.get())) {
-				if (enumDecl->isPublic || enumDecl->isExport) {
-					if (node.isSelectiveImport && !(std::find(node.importedSymbols.begin(), node.importedSymbols.end(), enumDecl->name) != node.importedSymbols.end())) continue;
-
-					if (enumDecl->isGeneric()) {
-						registerGenericEnum(*enumDecl);
-					} else {
-						auto sym = std::make_shared<EnumSymbol>(enumDecl->name, buildEnumType(*enumDecl));
-						scopeManager.declare(enumDecl->name, sym);
-					}
-				}
-			}
-		}
-	}
-
+	importModuleSymbols(targetPath.string(), &node.importedSymbols, node.isSelectiveImport, node.line, node.col);
 	currentType = prim(BuiltinType::Void);
 }
 
@@ -2504,7 +2702,7 @@ void TypeChecker::visit(AssignExpr& node) {
 	if (!isWritable(*node.target)) {
 		reportError(node.line, node.col, "Cannot assign through an immutable reference (declare it as &mut)");
 	}
-	if (!targetType->equals(valueType.get())) {
+	if (!isTypeCompatible(targetType, valueType.get())) {
 		reportError(node.line, node.col, "Cannot assign " + valueType->toString() + " to " + targetType->toString());
 	}
 
